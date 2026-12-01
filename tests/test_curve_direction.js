@@ -51,6 +51,12 @@ for (const [f, name] of [[wsDown, "Lab"], [stackDown, "stacked view"]]) {
   eq(f(up, null), false, `${name}: no printout: the printed scale decides`);
   eq(f(rev, null), true, `${name}: no printout, a 10-0 scale: high end down`);
   eq(f(mixed, strip), true, `${name}: scales that change along the log go by most of them`);
+  // a printout read alone: its scale's ends as they lie on the strip, the
+  // turn in them already (every curve of a horizontal printout ran upside
+  // down to the printout under it when it was turned again)
+  eq(f({ ...up, scale_on_strip: true }, horiz), false, `${name}: a printout's 0-150 gamma, low end on the strip's left: high end up`);
+  eq(f({ ...rev, scale_on_strip: true }, horiz), true, `${name}: a printout's scale high end on the strip's left: high end down`);
+  eq(f({ ...up, scale_on_strip: true }, strip), false, `${name}: on a strip log alike`);
 }
 
 // where a reading lands across a chart 100 high, on 0..10

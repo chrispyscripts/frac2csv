@@ -23,6 +23,7 @@ import json
 import math
 import os
 import re
+import sys
 
 import mudlog_pdf as M
 import pdf_legend as L
@@ -293,7 +294,11 @@ def read(pdf, filename, library=None):
                        "track": "", "recorded_step": c["step"], "scale": secs,
                        "wraps": _wraps(vals, depth0, secs) if secs else [],
                        "values": [None if v is None else round(v, 4) for v in vals],
-                       "colour": c.get("colour"), "kind": c.get("kind")})
+                       "colour": c.get("colour"), "kind": c.get("kind"),
+                       # its scale's ends as they lie across the stitched strip
+                       # (left: the strip's left), so the views do not turn it
+                       # again for a horizontal printout as they do a log's own
+                       "scale_on_strip": True})
     rocks = []
     for iv in r.get("rocks") or []:
         t = iv["rock"]
@@ -364,3 +369,62 @@ def read(pdf, filename, library=None):
     }
     head = {"source": "pdf", "boxes": [], "custom": None}
     return {"payload": payload, "files": files, "header": head, "reading": r, "las": las}
+
+
+def main(argv=None):
+    """Read a folder of printouts (or one) to LAS without the Lab:
+
+      python3 mudlog_pdf_app.py PDF_OR_FOLDER [-o OUT] [-w "*.pdf"] [--all]
+
+    Each printout's LAS is written to OUT (default: beside it) as
+    <name>.from-printout.las, as the Lab's Save LAS names it;
+    --all writes the rest the Lab saves with it too (rock types, symbols,
+    header, notes). A PDF that is no log printout is named and passed over."""
+    import argparse
+    import glob
+    ap = argparse.ArgumentParser(description=main.__doc__.split("\n")[0])
+    ap.add_argument("target", help="a printout PDF or a folder of them")
+    ap.add_argument("-o", "--out", help="the folder to write to (default: beside each PDF)")
+    ap.add_argument("-w", "--wildcard", default="*.pdf", help='which files in a folder (default "*.pdf")')
+    ap.add_argument("--all", action="store_true", help="every file the Lab saves, not only the LAS")
+    a = ap.parse_args(argv)
+    if os.path.isdir(a.target):
+        pdfs = sorted(set(glob.glob(os.path.join(a.target, a.wildcard)) +
+                          glob.glob(os.path.join(a.target, a.wildcard.upper()))))
+    else:
+        pdfs = [a.target]
+    if a.out:
+        os.makedirs(a.out, exist_ok=True)
+    done = 0
+    for i, pdf in enumerate(pdfs, 1):
+        name = os.path.basename(pdf)
+        try:
+            with open(pdf, "rb") as f:
+                data = f.read()
+            ok, why = looks_like_mudlog(data)
+            if not ok:
+                print("%d/%d  %s: passed over, %s" % (i, len(pdfs), name, why))
+                continue
+            out = read(data, name)
+        except Exception as e:  # noqa: BLE001 -- one printout that does not read stops no others
+            print("%d/%d  %s: not read (%s)" % (i, len(pdfs), name, e))
+            continue
+        dest = a.out or os.path.dirname(os.path.abspath(pdf))
+        stem = name[:-4] if name.lower().endswith(".pdf") else name
+        # the LAS named as the Lab's Save LAS names it
+        files = {(stem + ".from-printout.las" if k == stem + ".las" else k): v for k, v in out["files"].items()
+                 if a.all or k == stem + ".las"}
+        for fn, body in files.items():
+            with open(os.path.join(dest, fn), "wb") as f:
+                f.write(body)
+        p = out["payload"]
+        print("%d/%d  %s: %s, %.0f-%.0f m -> %s" % (
+            i, len(pdfs), name, ", ".join(c["mnemonic"] for c in p["curves"]) or "no curves",
+            p["top"], p["bottom"], ", ".join(sorted(files))))
+        done += 1
+    print("%d of %d printouts read" % (done, len(pdfs)))
+    return 0 if done else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

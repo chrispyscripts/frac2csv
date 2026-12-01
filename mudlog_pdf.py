@@ -2846,7 +2846,7 @@ def read(pdf, parts=None, library=None):
     contents, to name pictures this printout's legend leaves out."""
     import fitz
     import wellsight_print as wp
-    doc = fitz.open(stream=pdf, filetype="pdf") if isinstance(pdf, (bytes, bytearray)) else fitz.open(pdf)
+    doc = wp.open_upright(pdf)          # a page stored turned, as it is drawn
     parts = set(parts or PARTS)
     dr = _depth_range(doc)
     if not dr:

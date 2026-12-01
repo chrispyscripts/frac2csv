@@ -113,17 +113,48 @@ def legend(doc, pages=None):
     return out
 
 
+# the turn that brings a direction of writing to left-to-right
+_TURNS = {(0, -1): (0, 1, -1, 0), (0, 1): (0, -1, 1, 0), (-1, 0): (-1, 0, 0, -1)}
+
+
+def _upright(pg):
+    """bbox -> the bbox as the page is read, its words running left to
+    right. A page stored turned (/Rotate 90: a horizontal log printed
+    portrait, turned for viewing) gives its pictures and words unturned,
+    its words running up the page, so a legend's label is above its picture
+    instead of beside it; matched that way, the legends of turned printouts
+    were not read at all (no rocks or symbols on 16 of 20 horizontal
+    printouts tried). The way most of the page's writing runs decides, not
+    the page's /Rotate: a page drawn upright and stored turned reads as it
+    is drawn."""
+    runs = collections.Counter()
+    for b in pg.get_text("dict")["blocks"]:
+        for ln in b.get("lines", []):
+            n = sum(len(sp["text"].strip()) for sp in ln["spans"])
+            if n:
+                runs[(round(ln["dir"][0]), round(ln["dir"][1]))] += n
+    turn = _TURNS.get(runs.most_common(1)[0][0]) if runs else None
+    if turn is None:
+        return lambda bb: tuple(bb)
+    import fitz
+    m = fitz.Matrix(*turn, 0, 0)
+    return lambda bb: tuple(fitz.Rect(bb) * m)
+
+
 def _page_legend(pg, pno):
-    imgs = []
+    up = _upright(pg)
+    imgs, stored = [], {}
     for im in pg.get_image_info(hashes=True, xrefs=True):
-        x0, y0, x1, y1 = im["bbox"]
+        x0, y0, x1, y1 = up(im["bbox"])
         w, h = x1 - x0, y1 - y0
         if 1.5 < w <= SWATCH_MAX_W and 1.5 < h <= SWATCH_MAX_H:
-            imgs.append(Swatch(pno + 1, (x0, y0, x1, y1), im.get("digest"), im.get("xref"),
-                               (im["width"], im["height"])))
+            s = Swatch(pno + 1, (x0, y0, x1, y1), im.get("digest"), im.get("xref"),
+                       (im["width"], im["height"]))
+            stored[id(s)] = tuple(im["bbox"])
+            imgs.append(s)
     if not imgs:
         return []
-    lines = _lines(pg)
+    lines = [(up(bb), t, c, sz) for bb, t, c, sz in _lines(pg)]
     # lines and pictures indexed by the middle of their height, so each
     # picture looks only along its own row (a log page holds thousands)
     by_ym = sorted(((bb[1] + bb[3]) / 2, i) for i, (bb, _t, _c, _s) in enumerate(lines))
@@ -210,6 +241,8 @@ def _page_legend(pg, pno):
         item.heading = heading
         if group:
             item.group, item.term = term_of(group, item.label)
+    for o in found:                  # back where the page's other coordinates are
+        o.bbox = stored[id(o)]
     return found
 
 

@@ -56,9 +56,13 @@ CURVE, LITH = (40.0, 190.0), (420.0, 480.0)     # across the page, points
 
 
 def printout(top, bottom, landscape=False, start_y=560.0, second_column=True,
-             round_off=True, with_tracks=False, curve_color=(1, 0, 0), pinned=False):
+             round_off=True, with_tracks=False, curve_color=(1, 0, 0), pinned=False,
+             stored_turned=False):
     """A fake LogViewer printout, depth down (or across) the pages, and the
-    true depth at the start of each of its pages."""
+    true depth at the start of each of its pages. stored_turned: every page
+    stored with /Rotate 90, as some printouts of horizontal logs are (drawn
+    portrait, turned for viewing): its words and drawings come back in the
+    page's own unturned coordinates, its rect turned."""
     doc = fitz.open()
     starts = {}
     W, H = (792, 612) if landscape else (612, 792)
@@ -96,6 +100,9 @@ def printout(top, bottom, landscape=False, start_y=560.0, second_column=True,
         d_at = d_end
         if d_at >= bottom:
             break
+    if stored_turned:
+        for pg in doc:
+            pg.set_rotation(90)
     return doc.tobytes(), starts
 
 
@@ -171,6 +178,14 @@ class Stitch(unittest.TestCase):
     def test_round_labels_printed_off_their_line_do_not_move_the_page(self):
         _, info = self.check(1060, 1383, round_off=True)
         self.assertGreaterEqual(info["check"]["within_0.1m"], 0.85)
+
+    def test_pages_stored_turned_are_placed_whole(self):
+        # their words and drawings come in the page's own coordinates, 792 pt
+        # down, while pg.rect is the turned page, 612 pt down: taken for the
+        # page's edges, each page ended 180 pt short (396 pt on a 1008 pt
+        # page, 33 m at 1:240) and the strip had a gap on every page
+        _, info = self.check(575, 815, stored_turned=True)
+        self.assertGreater(len(info["placed"]), 2)
 
     def test_horizontal_log_turned_so_depth_runs_down(self):
         data, info = self.check(1330, 1970, landscape=True)

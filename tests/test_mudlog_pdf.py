@@ -214,6 +214,27 @@ class Legend(unittest.TestCase):
                                ("Pyr", "MINERAL", "mineral", "pyrite"),
                                ("Strong", "OIL SHOWS", "show", "strong")})
 
+    def test_a_legend_page_stored_turned(self):
+        # the same legend drawn turned a quarter (its writing runs up the
+        # page) and stored /Rotate 90 to be read upright, as printouts of
+        # horizontal logs are: each label is above its picture in the page's
+        # own coordinates, and is matched as the page is read
+        src = fitz.open(stream=printout(), filetype="pdf")
+        doc = fitz.open()
+        pg = doc.new_page(width=H, height=W)
+        pg.show_pdf_page(pg.rect, src, 1, rotate=90)
+        doc = fitz.open(stream=doc.tobytes(), filetype="pdf")
+        doc[0].set_rotation(90)
+        runs = {tuple(round(v) for v in ln["dir"]) for b in doc[0].get_text("dict")["blocks"]
+                for ln in b.get("lines", [])}
+        self.assertNotIn((1, 0), runs)                     # it is drawn turned
+        got = {(s.label, s.group, s.term) for s in L.legend(doc, [0])}
+        self.assertEqual(got, {(s.label, s.group, s.term) for s in self.sw})
+        # each picture keeps the page's own coordinates
+        ims = [tuple(round(v, 1) for v in im["bbox"]) for im in doc[0].get_image_info()]
+        for s in L.legend(doc, [0]):
+            self.assertIn(tuple(round(v, 1) for v in s.bbox), ims)
+
     def test_a_box_title_that_is_no_group_names_nothing(self):
         # "ACCESSORIES" starts a box; only "MINERAL" under it gives a group
         self.assertTrue(all(s.group for s in self.sw))

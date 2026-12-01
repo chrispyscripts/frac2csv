@@ -313,6 +313,26 @@
   .wsctl .wszoom { display:flex; align-items:center; gap:6px; }
   .wsctl #wszoom { width:180px; }
   .wsctl #wspos { flex:1 1 200px; min-width:120px; }
+  .wstools { display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+             margin:8px 18px 0; font-size:12px; color:var(--mut); }
+  .wstools .wstlbl { font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; font-weight:700; }
+  .wstools .wstgap { margin-left:10px; }
+  .wstools .seg button { padding:4px 10px; font-size:12px; cursor:pointer; color:var(--ink); }
+  .wstools .btn { padding:4px 10px; font-size:12px; }
+  #wspairs canvas.marking { cursor:crosshair; }
+  .wsscales { margin:8px 18px 0; padding:8px 10px; border:1px solid var(--line); border-radius:8px;
+              background:var(--panel2); font-size:12px; display:grid;
+              grid-template-columns:auto auto auto auto auto; gap:6px 10px; align-items:center;
+              justify-content:start; }
+  .wsscales i { display:inline-block; width:13px; height:3px; border-radius:2px; vertical-align:middle;
+                margin-right:5px; }
+  .wsscales input { width:84px; font-family:var(--mono); font-size:12px; padding:2px 5px;
+                    border:1px solid var(--line); border-radius:5px; background:var(--panel); color:var(--ink); }
+  .wsscales .btn { padding:2px 8px; font-size:11.5px; }
+  .wsscales .wsshead { grid-column:1 / -1; display:flex; gap:8px; align-items:center; color:var(--mut); }
+  .wsnote { position:fixed; z-index:50; width:240px; height:64px; font:12px -apple-system,'Segoe UI',system-ui,sans-serif;
+            padding:6px 8px; border:1px solid #c9a800; border-radius:6px; background:#fff8c4; color:#222;
+            box-shadow:0 4px 14px rgba(0,0,0,.18); resize:both; }
   .wsctl .wsrange { font-family:var(--mono); font-size:11.5px; color:var(--ink);
                     min-width:24ch; font-variant-numeric:tabular-nums; }
   /* What the pointer is on. Its height is fixed and its text never wraps
@@ -1112,6 +1132,10 @@ in a separate window that follows this one as you go through the logs">View head
 Microsoft Print to PDF, All, Page Breaks off)">Add printout PDF</button>
           <button type="button" class="btn" id="wssavebtn"
                   title="Write the curve track as one LAS file, on the finest step its curves are recorded at">Save LAS</button>
+          <button type="button" class="btn" id="wssaveall" hidden
+                  title="Write the LAS of every log and printout in the list, each beside its own file">Save all LAS</button>
+          <button type="button" class="btn" id="wspicbtn"
+                  title="Save a picture of these panels, with your marks on them, as a PNG beside the LAS">Save picture</button>
           <button type="button" class="btn" id="wsflagbtn"
                   title="Report a problem with this log — sends your notes plus a
 picture of these panels and the reading's details">Flag Error</button>
@@ -1130,6 +1154,28 @@ mouse wheel zoom at the pointer; drag to move along the log."></label>
           <input type="range" id="wspos" min="0" max="1000" step="1" value="0"
                  title="Where along the log the window sits">
         </div>
+        <div class="wstools">
+          <span class="wstlbl">Mark</span>
+          <div class="seg" id="wsmark">
+            <button type="button" data-m="" class="on"
+                    title="Point to read, drag to move along the log">Read</button>
+            <button type="button" data-m="arrow"
+                    title="Draw an arrow on a chart or the printout: press where it starts, let go where it points">Arrow</button>
+            <button type="button" data-m="box"
+                    title="Draw a box around something on a chart or the printout">Box</button>
+            <button type="button" data-m="note"
+                    title="Click a chart or the printout to write a note there, at that depth">Note</button>
+          </div>
+          <button type="button" class="btn" id="wsundo" disabled
+                  title="Take back the last mark (Ctrl+Z)">Undo</button>
+          <button type="button" class="btn" id="wsclear" disabled
+                  title="Remove every mark on this log">Clear</button>
+          <span class="wstlbl wstgap">View</span>
+          <button type="button" class="btn" id="wsscalesbtn"
+                  title="Choose the scale each curve is drawn on here: from its readings, as printed, or your own.
+The view only: the LAS is not changed.">Scales…</button>
+        </div>
+        <div class="wsscales" id="wsscales" hidden></div>
         <div class="wsread" id="ws-read"></div>
         </div>
         <div class="wsprinthead">
@@ -1740,6 +1786,7 @@ function wsSets(p) {
 }
 
 async function handleWellsight(f, q, printoutFile) {
+  q._wsFile = f; q._wsPrintoutFile = printoutFile;
   try {
     q.set("reading log"); q.progress(0.25);
     const body = { filename: f.name, printoutFolder: settings.wsLibrary || "",
@@ -1784,6 +1831,7 @@ async function handleLasPdf(f, q) {
 }
 
 function wellsightLine(q, printoutError) {
+  $("wssaveall").hidden = wsEntries().length < 2;
   const p = q.ws.payload, bits = [];
   if (p.source === "pdf") bits.push("mudlog printout, read from the PDF alone");
   bits.push(`LAS: ${p.curves.length} curve${p.curves.length === 1 ? "" : "s"}`);
@@ -1912,6 +1960,10 @@ function wsRange(vals) {
 function wsDown(c, P) {
   const sc = (c.scale || []).filter(s => s && s[1] != null && s[2] != null && s[1] !== s[2]);
   const rev = sc.length > 0 && sc.filter(s => s[1] > s[2]).length * 2 > sc.length;
+  // a printout read alone gives its scale's ends as they lie on the stitched
+  // strip, the turn already in them: turned again, every curve of a
+  // horizontal printout ran opposite to the printout under it
+  if (c.scale_on_strip) return rev;
   return rev !== !!(P && P.turned);
 }
 // where a reading lands across a chart's height h from its top, on [lo, hi]
@@ -1948,7 +2000,7 @@ function showWellsight(entry, items) {
   const p = entry.ws.payload;
   if (!wsv || wsv.id !== entry.ws.id) {
     wsv = { id: entry.ws.id, d0: p.top, d1: p.bottom, hover: null,
-            ranges: p.curves.map(c => wsRange(c.values)) };
+            ranges: wsRangeStore[entry.ws.id] || p.curves.map(c => wsRange(c.values)) };
     wsv.byGroup = {};
     for (const sy of p.symbols || []) (wsv.byGroup[sy.group] = wsv.byGroup[sy.group] || []).push(sy);
     wsv.rockColors = {};
@@ -1956,6 +2008,8 @@ function showWellsight(entry, items) {
     for (const r of ((p.analysis || {}).descriptions || {}).rocks || []) wsv.rockColors[r.rock] = r.color;
   }
   wsv.entry = entry; wsv.p = p; wsv.P = entry.ws.printout;
+  wsMarkButtons();
+  wsScalesPanel();
   wsv.items = items || [];
   wsv.set = "curves"; wsv.group = null;
   $("ws-title").textContent = p.well || p.file;
@@ -2770,10 +2824,12 @@ function wsDrawNow() {
     if (!it) continue;
     const dc = sec.querySelector(".wsdata");
     const plotW = it.family === "curves" ? wsDrawCurves(dc) : wsAs(it, () => wsDrawSet(dc));
+    if (plotW) wsMarksOn(dc, it.key, "data");
     if (plotW && sec._ref) {
-      const r = sec.getBoundingClientRect();
-      wsDrawRef(sec.querySelector(".wsref"), plotW, sec._ref, it.key,
+      const r = sec.getBoundingClientRect(), rc = sec.querySelector(".wsref");
+      wsDrawRef(rc, plotW, sec._ref, it.key,
                 r.bottom > view.top - 100 && r.top < view.bottom + 100);
+      wsMarksOn(rc, it.key, "ref");
     }
   }
 }
@@ -2912,8 +2968,10 @@ function wsDepthAt(cv, clientX) {
   return wsv.d0 + (clientX - r.left - WS_M.L) / plotW * (wsv.d1 - wsv.d0);
 }
 function wsBindCanvas(cv) {
+  cv.classList.toggle("marking", !!wsMarkMode);
   cv.addEventListener("mousemove", e => {
     if (!wsv) return;
+    if (wsMarking && wsMarking.cv === cv) wsMarking.b = wsPointAt(cv, e);
     if (wsDrag) {
       const r = cv.getBoundingClientRect(), plotW = r.width - WS_M.L - WS_M.R;
       const dd = (e.clientX - wsDrag.x) / plotW * (wsDrag.d1 - wsDrag.d0);
@@ -2930,10 +2988,18 @@ function wsBindCanvas(cv) {
   });
   cv.addEventListener("mousedown", e => {
     if (!wsv || e.button !== 0) return;
+    if (wsMarkMode) {
+      const sec = cv.closest(".wspair");
+      if (!sec) return;
+      wsMarking = { cv, key: sec.dataset.key, which: cv.classList.contains("wsref") ? "ref" : "data",
+                    kind: wsMarkMode, a: wsPointAt(cv, e), b: null, x: e.clientX, y: e.clientY };
+      e.preventDefault();
+      return;
+    }
     wsDrag = { x: e.clientX, d0: wsv.d0, d1: wsv.d1 };
     cv.classList.add("drag"); e.preventDefault();
   });
-  cv.addEventListener("dblclick", () => { if (wsv) wsSetWindow(wsv.p.top, wsv.p.bottom); });
+  cv.addEventListener("dblclick", () => { if (wsv && !wsMarkMode) wsSetWindow(wsv.p.top, wsv.p.bottom); });
   cv.addEventListener("wheel", e => {
     if (!wsv) return;
     if (e.ctrlKey || e.metaKey) {
@@ -2946,7 +3012,8 @@ function wsBindCanvas(cv) {
   }, { passive: false });
 }
 (function wsMouse() {
-  window.addEventListener("mouseup", () => {
+  window.addEventListener("mouseup", e => {
+    if (wsMarking) wsEndMark(e);
     if (!wsDrag) return;
     wsDrag = null;
     document.querySelectorAll("#wspairs canvas.drag").forEach(c => c.classList.remove("drag"));
@@ -2968,6 +3035,197 @@ function wsBindCanvas(cv) {
   });
   $("wswhole").addEventListener("click", () => wsSetWindow(wsv.p.top, wsv.p.bottom));
 })();
+
+// ---- marks: arrows, boxes and notes on the charts and the printout ----
+// Marks say what a report means before it is sent. They go on the canvases,
+// so Flag Error's picture and Save picture carry them. Each mark is held at
+// its depth (and its height on its canvas,
+// as a share of it), so it stays on its place in the log as the window
+// moves and zooms. The marks are kept per log for as long as the Lab is open.
+const wsMarkStore = {};
+let wsMarkMode = "", wsMarking = null;
+const WS_MARK_INK = "#d7263d";
+function wsMarks() {
+  return wsv ? (wsMarkStore[wsv.id] = wsMarkStore[wsv.id] || []) : [];
+}
+function wsMarkButtons() {
+  $("wsundo").disabled = $("wsclear").disabled = !wsMarks().length;
+}
+// [depth, share of the canvas's height] under the pointer
+function wsPointAt(cv, e) {
+  const r = cv.getBoundingClientRect(), plotW = r.width - WS_M.L - WS_M.R;
+  return [wsv.d0 + (e.clientX - r.left - WS_M.L) / plotW * (wsv.d1 - wsv.d0),
+          Math.max(0, Math.min(1, (e.clientY - r.top) / (r.height || 1)))];
+}
+function wsEndMark(e) {
+  const m = wsMarking;
+  wsMarking = null;
+  if (m.kind === "note") return wsNoteEditor(e.clientX, e.clientY, { key: m.key, which: m.which, kind: "note", a: m.a });
+  // a press without a drag is no arrow or box
+  if (m.b && Math.hypot(e.clientX - m.x, e.clientY - m.y) >= 4) {
+    wsMarks().push({ key: m.key, which: m.which, kind: m.kind, a: m.a, b: m.b });
+    wsMarkButtons();
+  }
+  wsDraw();
+}
+function wsNoteEditor(x, y, mark) {
+  const t = document.createElement("textarea");
+  t.className = "wsnote";
+  t.placeholder = "A note at this depth. Enter places it, Shift+Enter starts a new line, Esc cancels.";
+  t.style.left = Math.max(8, Math.min(innerWidth - 268, x + 10)) + "px";
+  t.style.top = Math.max(8, Math.min(innerHeight - 90, y - 76)) + "px";
+  document.body.appendChild(t);
+  t.focus();
+  let done = false;
+  const finish = keep => {
+    if (done) return;
+    done = true;
+    const text = t.value.trim();
+    t.remove();
+    if (keep && text && wsv) { wsMarks().push({ ...mark, text }); wsMarkButtons(); }
+    wsDraw();
+  };
+  t.addEventListener("keydown", ev => {
+    ev.stopPropagation();                 // its keys are its own, not the list's
+    if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); finish(true); }
+    else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+  });
+  t.addEventListener("blur", () => finish(true));
+}
+// lines of a note, wrapped to width px
+function wsWrapText(g, text, width) {
+  const out = [];
+  for (const para of String(text).split("\n")) {
+    let line = "";
+    for (const word of para.split(/\s+/)) {
+      const t = line ? line + " " + word : word;
+      if (line && g.measureText(t).width > width) { out.push(line); line = word; } else line = t;
+    }
+    out.push(line);
+  }
+  return out;
+}
+function wsMarksOn(cv, key, which) {
+  const list = wsMarks().filter(m => m.key === key && m.which === which);
+  if (wsMarking && wsMarking.b && wsMarking.cv === cv) list.push(wsMarking);
+  if (!list.length) return;
+  const dpr = window.devicePixelRatio || 1, g = cv.getContext("2d");
+  const w = cv.width / dpr, h = cv.height / dpr, plotW = w - WS_M.L - WS_M.R;
+  const X = d => WS_M.L + (d - wsv.d0) / (wsv.d1 - wsv.d0) * plotW, Y = f => f * h;
+  g.save();
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.strokeStyle = g.fillStyle = WS_MARK_INK; g.lineWidth = 2.2; g.lineCap = "round";
+  for (const m of list) {
+    const ax = X(m.a[0]), ay = Y(m.a[1]);
+    if (m.kind === "note") {
+      g.font = "12px -apple-system,'Segoe UI',system-ui,sans-serif";
+      const lines = wsWrapText(g, m.text, 210);
+      const bw = Math.min(230, Math.max(...lines.map(l => g.measureText(l).width)) + 14);
+      const bh = lines.length * 15 + 9;
+      const bx = Math.min(Math.max(2, ax + 10), w - bw - 2), by = Math.max(2, Math.min(h - bh - 2, ay - bh - 8));
+      g.lineWidth = 1.2; g.strokeStyle = "#8a7400";
+      g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx + 6, by + bh); g.stroke();
+      g.fillStyle = "#fff3a6"; g.fillRect(bx, by, bw, bh); g.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+      g.fillStyle = "#8a7400"; g.beginPath(); g.arc(ax, ay, 3, 0, 2 * Math.PI); g.fill();
+      g.fillStyle = "#222"; g.textAlign = "left"; g.textBaseline = "top";
+      lines.forEach((l, i) => g.fillText(l, bx + 7, by + 5 + i * 15));
+      g.strokeStyle = g.fillStyle = WS_MARK_INK; g.lineWidth = 2.2;
+      continue;
+    }
+    const bx = X(m.b[0]), by = Y(m.b[1]);
+    if (m.kind === "box") {
+      g.strokeRect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay));
+    } else {
+      g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke();
+      const t = Math.atan2(by - ay, bx - ax);
+      g.beginPath();
+      g.moveTo(bx, by); g.lineTo(bx - 11 * Math.cos(t - 0.45), by - 11 * Math.sin(t - 0.45));
+      g.moveTo(bx, by); g.lineTo(bx - 11 * Math.cos(t + 0.45), by - 11 * Math.sin(t + 0.45));
+      g.stroke();
+    }
+  }
+  g.restore();
+}
+$("wsmark").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  wsMarkMode = b.dataset.m;
+  for (const x of $("wsmark").children) x.classList.toggle("on", x === b);
+  document.querySelectorAll("#wspairs canvas").forEach(c => c.classList.toggle("marking", !!wsMarkMode));
+});
+$("wsundo").addEventListener("click", () => { wsMarks().pop(); wsMarkButtons(); wsDraw(); });
+$("wsclear").addEventListener("click", () => { wsMarks().length = 0; wsMarkButtons(); wsDraw(); });
+document.addEventListener("keydown", e => {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "z") return;
+  if (!wsv || $("wspane").hidden || !wsMarks().length || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  e.preventDefault();
+  wsMarks().pop(); wsMarkButtons(); wsDraw();
+});
+
+// ---- each curve's scale on the chart: from its readings, as printed, or typed ----
+// The chart draws a curve on its readings' own range, so nothing wraps; the
+// printout draws it on its printed scale, wrapping what runs past. Either can
+// be chosen per curve, or any range typed in (the view only: the LAS keeps
+// the readings). Kept per log for as long as the Lab is open.
+const wsRangeStore = {};
+function wsPrinted(c) {
+  const s = (c.scale || []).find(x => x && x[1] != null && x[2] != null && x[1] !== x[2]);
+  return s ? [Math.min(s[1], s[2]), Math.max(s[1], s[2])] : null;
+}
+function wsSetRange(k, lo, hi) {
+  if (!(isFinite(lo) && isFinite(hi) && hi > lo)) return false;
+  wsv.ranges[k] = [lo, hi];
+  wsRangeStore[wsv.id] = wsv.ranges;
+  document.querySelectorAll("#wspairs .wspair").forEach(sec => {
+    if (sec._it && sec._it.family === "curves") wsKeyInto(sec.querySelector(".legend"));
+  });
+  wsDraw();
+  return true;
+}
+function wsScalesPanel() {
+  const box = $("wsscales");
+  if (box.hidden || !wsv) return;
+  const p = wsv.p;
+  box.innerHTML = `<div class="wsshead">Each curve's scale on the chart here (the LAS is not changed).
+    <button type="button" class="btn" data-all="data">All from readings</button>
+    <button type="button" class="btn" data-all="printed">All as printed</button></div>`;
+  p.curves.forEach((c, k) => {
+    const [lo, hi] = wsv.ranges[k], pr = wsPrinted(c);
+    const multi = (c.scale || []).length > 1 ? " (its first; the printout changes it down the log)" : "";
+    box.insertAdjacentHTML("beforeend",
+      `<span><i style="background:${WS_COLORS[k % WS_COLORS.length]}"></i>${escHtml(c.name)}</span>`
+      + `<input type="number" step="any" data-k="${k}" data-end="0" value="${+lo.toPrecision(6)}" title="low end">`
+      + `<input type="number" step="any" data-k="${k}" data-end="1" value="${+hi.toPrecision(6)}" title="high end">`
+      + `<span style="color:var(--mut)">${escHtml(c.unit || "")}</span>`
+      + `<span><button type="button" class="btn" data-k="${k}" data-to="data">Readings</button> `
+      + (pr ? `<button type="button" class="btn" data-k="${k}" data-to="printed" `
+            + `title="${wsNum(pr[0])} to ${wsNum(pr[1])}${escHtml(multi)}">Printed</button>` : "")
+      + `</span>`);
+  });
+}
+$("wsscalesbtn").addEventListener("click", () => {
+  $("wsscales").hidden = !$("wsscales").hidden;
+  $("wsscalesbtn").classList.toggle("on", !$("wsscales").hidden);
+  wsScalesPanel();
+});
+$("wsscales").addEventListener("change", e => {
+  const inp = e.target.closest("input[data-k]");
+  if (!inp) return;
+  const k = +inp.dataset.k, r = [...wsv.ranges[k]];
+  r[+inp.dataset.end] = parseFloat(inp.value);
+  if (!wsSetRange(k, r[0], r[1])) inp.value = +wsv.ranges[k][+inp.dataset.end].toPrecision(6);
+});
+$("wsscales").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b || !wsv) return;
+  const ks = b.dataset.all ? wsv.p.curves.map((_c, k) => k) : [+b.dataset.k];
+  const to = b.dataset.all || b.dataset.to;
+  for (const k of ks) {
+    const c = wsv.p.curves[k], r = to === "printed" ? wsPrinted(c) : wsRange(c.values);
+    if (r) wsSetRange(k, r[0], r[1]);
+  }
+  wsScalesPanel();
+});
 
 // ---- the pane's buttons ----
 function wsMsg(t, bad) {
@@ -3015,6 +3273,49 @@ $("wssavebtn").addEventListener("click", async () => {
   } catch (e) { wsMsg("Save: " + e.message, true); }
 });
 $("wsflagbtn").addEventListener("click", () => openFlag());
+// the panels as Flag Error pictures them, marks and all, saved beside the LAS
+$("wspicbtn").addEventListener("click", async () => {
+  const entry = current && current.entry;
+  if (!entry || !entry.ws) return;
+  const url = flagSnapshot();
+  if (!url) return wsMsg("Nothing is drawn to save yet", true);
+  const bin = atob(url.slice(url.indexOf(",") + 1)), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const t = new Date(), two = n => String(n).padStart(2, "0");
+  const stamp = `${t.getFullYear()}${two(t.getMonth() + 1)}${two(t.getDate())}-${two(t.getHours())}${two(t.getMinutes())}${two(t.getSeconds())}`;
+  const name = `${String(entry.ws.payload.file || "log").replace(/\.[^.]+$/, "")}.picture-${stamp}.png`;
+  try {
+    await emit(entry, name, bytes, true);
+    wsMsg(`Saved ${name}`);
+  } catch (e) { wsMsg("Save picture: " + e.message, true); }
+});
+// every log and printout in the list to LAS, each beside its own file. The
+// server holds the last 24 read; one let go is read again from its file.
+function wsEntries() { return entries.filter(e => e.ws); }
+async function wsReread(e) {
+  if (e._pdfFile) await handleLasPdf(e._pdfFile, e);
+  else if (e._wsFile) await handleWellsight(e._wsFile, e, e._wsPrintoutFile);
+  else return false;
+  return !!e.ws;
+}
+$("wssaveall").addEventListener("click", async () => {
+  const list = wsEntries(), bad = [];
+  let ok = 0;
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i], body = () => ({ id: e.ws.id, folder: folderFor(e), destFolder: settings.destFolder });
+    wsMsg(`Saving the LAS of ${i + 1} of ${list.length}…`);
+    try {
+      try { await postJson("/api/wellsight-save", body()); }
+      catch (err) {
+        if (!/no longer loaded/.test(err.message) || !(await wsReread(e))) throw err;
+        await postJson("/api/wellsight-save", body());
+      }
+      ok++;
+    } catch (err) { bad.push(`${(e.ws && e.ws.payload.file) || e.name}: ${err.message}`); }
+  }
+  wsMsg(`Saved the LAS of ${ok} of ${list.length}` + (bad.length ? `. Not saved: ${bad.join("; ")}` : ""),
+        bad.length > 0);
+});
 $("wsfolderbtn").addEventListener("click", () => wsChooseFolder());
 $("wsfindbtn").addEventListener("click", async () => {
   const entry = current && current.entry;

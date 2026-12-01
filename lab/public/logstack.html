@@ -244,6 +244,7 @@ function draw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; drawNow
 function down(c) {
   const sc = (c.scale || []).filter(s => s && s[1] != null && s[2] != null && s[1] !== s[2]);
   const rev = sc.length > 0 && sc.filter(s => s[1] > s[2]).length * 2 > sc.length;
+  if (c.scale_on_strip) return rev;        // a printout read alone: the turn is in its scale already
   return rev !== !!(P && P.turned);
 }
 // a curve from d0 to d1 as the printout draws it, as [depth, value] corners

@@ -163,6 +163,22 @@ def common_scale(scales):
     return _median([b for b, _n in near(best[0])])
 
 
+def open_upright(pdf):
+    """pdf: bytes or a path -> the document, every page as its content is
+    drawn. A page stored turned (/Rotate 90: a horizontal log printed
+    portrait and turned for viewing) gives its words and drawings in its own
+    unturned coordinates while its rect, and the part of it show_pdf_page
+    takes, are the turned page's: 1008 x 612 where they run over 612 x 1008.
+    Read that way each page was cut 396 pt (33 m at 1:240) short. The copy
+    in memory is set unturned, so all of them agree."""
+    doc = fitz.open(stream=pdf, filetype="pdf") if isinstance(pdf, (bytes, bytearray)) \
+        else fitz.open(pdf)
+    for pg in doc:
+        if pg.rotation:
+            pg.set_rotation(0)
+    return doc
+
+
 def _edges(pg, axis):
     r = pg.rect
     return (r.x0, r.x1) if axis == 1 else (r.y0, r.y1)
@@ -177,8 +193,7 @@ def _median(v):
 def stitch(pdf, top, bottom):
     """pdf: bytes or a path. -> (strip_pdf_bytes, info). Raises NoDepthScale
     when no page carries the log's depth labels."""
-    doc = fitz.open(stream=pdf, filetype="pdf") if isinstance(pdf, (bytes, bytearray)) \
-        else fitz.open(pdf)
+    doc = open_upright(pdf)
     top, bottom = float(top), float(bottom)
     cands = {}                         # page -> its rows/columns of numbers
     for pno, pg in enumerate(doc):

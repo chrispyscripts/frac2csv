@@ -887,6 +887,8 @@ class App(unittest.TestCase):
         self.assertTrue(any(s["term"] == "pyrite" for s in p["symbols"]))
         g = next(c for c in p["curves"] if c["name"] == "Gamma")
         self.assertTrue(g["wraps"])                  # it runs past 150 at 1070-1080
+        # each scale's ends as they lie on the strip: the views turn it no further
+        self.assertTrue(all(c["scale_on_strip"] for c in p["curves"]))
 
     def test_the_las(self):
         las = self.out["files"]["test.las"].decode()
@@ -894,6 +896,25 @@ class App(unittest.TestCase):
         rows = [ln for ln in las.split("~ASCII")[1].splitlines()[1:] if ln.strip()]
         self.assertGreater(len(rows), 1000)
         self.assertEqual(len(rows[0].split()), 3)
+
+    def test_a_folder_of_printouts_from_the_command_line(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            src, out = os.path.join(d, "in"), os.path.join(d, "out")
+            os.makedirs(src)
+            with open(os.path.join(src, "a.pdf"), "wb") as f:
+                f.write(self.pdf)
+            with open(os.path.join(src, "chart.PDF"), "wb") as f:
+                f.write(frac_like())
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                rc = A.main([src, "-o", out])
+            self.assertEqual(rc, 0)
+            self.assertEqual(sorted(os.listdir(out)), ["a.from-printout.las"])  # named as Save LAS names it
+            with open(os.path.join(out, "a.from-printout.las"), "rb") as f:
+                self.assertEqual(f.read(), self.out["files"]["test.las"].replace(b"test.pdf", b"a.pdf"))
+            self.assertIn("chart.PDF: passed over", said.getvalue())
+            self.assertIn("1 of 2 printouts read", said.getvalue())
 
     def test_a_chart_reads_as_nothing(self):
         try:
