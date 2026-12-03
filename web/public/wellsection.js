@@ -81,12 +81,15 @@ async function load(wa) {
   if (padId) try { row = (await getJSON(SL ? SL.padUrl(padId) : `data/region/pads/${encodeURIComponent(padId)}.json`)).wells.find(x => String(x.well.wa) === WA) || null; } catch (e) { /* no survey */ }
   if (my !== seq) return;
   W = assemble(d, row);
-  if (!FVM || !padId) W.mrows = [];           // no numbers to wait for
+  // stage metrics are worked out for the BC region's pads only: a local-set
+  // (Saskatchewan, Alberta) or dropped pad has none to ask for
+  const metrics = FVM && padId && !(SL && SL.isLocalPad(padId));
+  if (!metrics) W.mrows = [];                 // no numbers to wait for
   attachGamma();
   syncUrl(); header(); render(); announce();
   if (!GAMMA) getJSON('data/gamma.json').then(g => { GAMMA = g; if (W && my === seq) { attachGamma(); header(); render(); } }).catch(() => {});
   // the stages' numbers, worked out from their curves and checked against the filing
-  if (FVM && padId) FVM.rows(padId, WA).then(rows => {
+  if (metrics) FVM.rows(padId, WA).then(rows => {
     if (my !== seq || !W) return;
     attachMetrics(rows || []); cardFor = null; header(); render();
   }).catch(() => {});

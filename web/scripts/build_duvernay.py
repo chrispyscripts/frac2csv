@@ -24,7 +24,9 @@ Reads
            WH Prop Conc, BH Prop Conc; second row the units). Each STAGE is a
            chart; its curves go into its well's file as well_json.py writes a
            BC well's, thinned to POINTS values, and the chart stands at the
-           export's stage of its label's number. --curves-only adds them to
+           export's stage of its label's number. A gap of up to FILL_S with
+           the pumps on both sides is filled with a straight line and listed
+           in the chart's "filled" (drawn dashed). --curves-only adds them to
            the set already at OUT without building it again.
   SET      the set they join (default ~/dev/fracview-sk), copied, never changed
 
@@ -792,6 +794,41 @@ UNIT_TO = {"mpa": 1.0, "kpa": 0.001, "psi": 0.00689476,
 CURVE_MAX = {"press": 250.0, "rate": 40.0, "wh_conc": 3000.0, "bh_conc": 3000.0, "bh_press": 250.0}
 _alnum = lambda s: re.sub(r"[^a-z0-9]", "", str(s).lower())
 
+# A gap in a chart's curve is filled with a straight line only when it is
+# short and the pumps ran on both sides of it: a reading dropped mid-stage.
+# Cut out of the 21 files' own 1-second readings while pumping, gaps of up to
+# 60 s filled that way came back within 2 % of the chart's scale for 95.7 %
+# of readings or more on every curve (99 % and up to 30 s); at 300 s only
+# 80-90 %. A gap with the pumps off on either side (the pad, the flush, a
+# shutdown) is left, and so is a curve resting at its floor on both sides
+# (its pen up, as gaps.py says of a chart's), so nothing is invented there.
+FILL_S = 60.0                        # seconds of no reading, at most
+PUMPING = 1.0                        # m3/min of slurry, both sides
+FLOOR = 0.02                         # of FULL: at or under it on both sides, the curve rests
+FULL = {"press": 100.0, "rate": 20.0, "wh_conc": 500.0, "bh_conc": 500.0, "bh_press": 100.0}
+
+
+def fill_gaps(series, step):
+    """fill, in place, the short gaps of a chart's thinned curves (bins of
+    step seconds; None where a bin had no reading) that FILL_S, PUMPING and
+    FLOOR allow -> {key: [[first, last], ...]} the bins filled"""
+    rate = series.get("rate")
+    filled = {}
+    for k, v in series.items():
+        have = [i for i, x in enumerate(v) if x is not None]
+        for a, b in zip(have, have[1:]):
+            if b - a < 2 or (b - a - 1) * step > FILL_S:
+                continue
+            if not rate or rate[a] is None or rate[b] is None or rate[a] < PUMPING or rate[b] < PUMPING:
+                continue
+            floor = FLOOR * FULL.get(k, 100.0)
+            if v[a] <= floor and v[b] <= floor:
+                continue
+            for i in range(a + 1, b):
+                v[i] = round(v[a] + (v[b] - v[a]) * (i - a) / (b - a), 3)
+            filled.setdefault(k, []).append([a + 1, b - 1])
+    return filled
+
 
 def read_seconds(path):
     """A 1-second treatment CSV (the Lab's -seconds.csv layout: UWI, STAGE,
@@ -872,17 +909,23 @@ def chart_stage(c, export):
         tot = np.bincount(b[ok], weights=v[ok], minlength=n)
         series[k] = [round(float(s / m), 3) if m else None for s, m in zip(tot, cnt)]
         peaks[k] = round(float(v[ok].max()), 3)
+    filled = fill_gaps(series, step)
     m = re.match(r"\s*(\d+)", c["label"])
     num = m.group(1) if m else None
     st = export.get(num) if num else None
     top, base = (st.get("top_m"), st.get("base_m")) if st else (None, None)
-    return {"n": int(num) if num else 10 ** 9, "label": c["label"], "stage": num if st else None,
-            "top_m": top, "base_m": base, "placed": top is None,
-            "date": c["date"], "start": c["start"], "clock_chart": False,
-            "minutes": round(dur / 60.0, 1), "step_s": step, "source": "1-second CSV",
-            "series": series, "peaks": peaks,
-            "notes": ["interval from the Photon export, matched by stage number"] if st else
-                     ["no stage of this number in the Photon export: not placed on the well"]}
+    out = {"n": int(num) if num else 10 ** 9, "label": c["label"], "stage": num if st else None,
+           "top_m": top, "base_m": base, "placed": top is None,
+           "date": c["date"], "start": c["start"], "clock_chart": False,
+           "minutes": round(dur / 60.0, 1), "step_s": step, "source": "1-second CSV",
+           "series": series, "peaks": peaks,
+           "notes": ["interval from the Photon export, matched by stage number"] if st else
+                    ["no stage of this number in the Photon export: not placed on the well"]}
+    if filled:
+        out["filled"] = filled
+        out["notes"].append("gaps of up to %d s with the pumps on both sides filled with a straight line: %s"
+                            % (FILL_S, ", ".join("%s %d" % (k, len(r)) for k, r in sorted(filled.items()))))
+    return out
 
 
 def add_curves(out, folder, rep=None):

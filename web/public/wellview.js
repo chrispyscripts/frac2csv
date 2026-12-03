@@ -100,8 +100,14 @@ function buildStages(d) {
         values[i] = v == null || !isFinite(v) ? NaN : v;
         if (v != null && isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
       });
+      // bins the build filled across a short gap while pumping (drawn dashed)
+      let filled = null;
+      for (const [a, b] of (s.filled && s.filled[def.k]) || []) {
+        filled = filled || new Uint8Array(src.length);
+        for (let i = Math.max(0, a); i <= Math.min(src.length - 1, b); i++) filled[i] = 1;
+      }
       channels.push({ name: def.name, get color() { return pick(def.light, def.dark); }, unit: units[def.k] || '', values,
-                      dataLo: lo, vmax: hi, hi: niceCeil(hi) });
+                      dataLo: lo, vmax: hi, hi: niceCeil(hi), filled });
     }
     const n = Math.max(0, ...channels.map(c => c.values.length));
     return { label: String(s.label), n, dsec: s.step_s || 1, date: s.date || '', start: s.start || '',
@@ -135,7 +141,7 @@ async function load() {
   const steps = STAGES.map(s => s.dsec).sort((a, b) => a - b);
   const kept = `kept at ~${fmt(STAGES[0] ? STAGES[0].n : 0)} points a stage (one every ${steps[0]}–${steps[steps.length - 1]} s)`;
   $('wc-foot').textContent = !STAGES.length ? ''
-    : LOCAL ? `Curves: ${d.file || 'a 1-second treatment file'}, its 1-second readings ${kept}. A stage charted in parts or more than once (46A and 46B, a second attempt) has a chart for each, stood at its stage's interval from the Photon export. Stacked and Sequential (the Lab's FracView) are Carmine's Lab views, read-only here.`
+    : LOCAL ? `Curves: ${d.file || 'a 1-second treatment file'}, its 1-second readings ${kept}. A stage charted in parts or more than once (46A and 46B, a second attempt) has a chart for each, stood at its stage's interval from the Photon export. Dashed: a gap of up to a minute with the pumps on both sides, filled with a straight line. Stacked and Sequential (the Lab's FracView) are Carmine's Lab views, read-only here.`
     : `Curves: the Lab's read of ${d.file || 'the operator’s frac report'}, ${kept}. Stacked and Sequential (the Lab's FracView) are Carmine's Lab views, read-only here.`;
   if (!STAGES.length) {
     // no curves yet: the stages as filed with the BCER still say what was pumped where
@@ -367,14 +373,26 @@ function drawChart() {
   const i0 = Math.max(0, Math.floor(view.t0 / st.dsec) - 1);
   for (const c of vis) {
     const i1 = Math.min(c.values.length - 1, Math.ceil(view.t1 / st.dsec) + 1);
+    const F = c.filled;
     ctx.beginPath(); let pen = false;
     for (let i = i0; i <= i1; i++) {
       const v = c.values[i];
-      if (!isFinite(v)) { pen = false; continue; }
+      if (!isFinite(v) || (F && F[i])) { pen = false; continue; }
       const x = X(i * st.dsec), y = Y(v, c);
       if (pen) ctx.lineTo(x, y); else { ctx.moveTo(x, y); pen = true; }
     }
     ctx.strokeStyle = c.color; ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.stroke();
+    if (F) {
+      // a short gap filled with a straight line: dashed, from the reading before it to the one after
+      ctx.beginPath(); pen = false;
+      for (let i = i0; i <= i1; i++) {
+        const v = c.values[i], near = F[i] || F[i - 1] || F[i + 1];
+        if (!isFinite(v) || !near) { pen = false; continue; }
+        const x = X(i * st.dsec), y = Y(v, c);
+        if (pen) ctx.lineTo(x, y); else { ctx.moveTo(x, y); pen = true; }
+      }
+      ctx.setLineDash([4, 3]); ctx.lineWidth = 1.3; ctx.stroke(); ctx.setLineDash([]);
+    }
   }
   ctx.restore();
 
@@ -414,7 +432,7 @@ function drawChart() {
     });
     const head = `${stamp(st, t, true)}  ·  +${Math.floor(t / 60)}:${p2(Math.round(t % 60))}`;
     ctx.font = '12px ui-monospace,Menlo,monospace';
-    const lines = rows.map(({ c, v }) => `${c.name.padEnd(12)} ${isFinite(v) ? fmt(v, 2) : '–'} ${c.unit}`);
+    const lines = rows.map(({ c, v }) => `${c.name.padEnd(12)} ${isFinite(v) ? fmt(v, 2) : '–'} ${c.unit}${c.filled && c.filled[i] ? ' (filled)' : ''}`);
     const bw = Math.max(ctx.measureText(head).width, ...lines.map(s => ctx.measureText(s).width)) + 34;
     const bh = 22 + lines.length * 17;
     const bx = x + 14 + bw > L + plotW ? x - 14 - bw : x + 14, by = T + 8;

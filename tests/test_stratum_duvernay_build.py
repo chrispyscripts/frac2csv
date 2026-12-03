@@ -414,6 +414,31 @@ class Seconds(unittest.TestCase):
         self.assertNotIn("rate", s["series"])                           # 100 "m3/min" is no slurry rate
         self.assertEqual(len(got["dropped"]), 1)
 
+    def test_short_gaps_while_pumping_are_filled(self):
+        s = {"press": [60.0, None, None, 66.0, None, None, None, None, 70.0],
+             "rate": [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0],
+             "wh_conc": [0.0, None, 0.0, 200.0, None, 200.0, 0.5, None, 0.0]}
+        filled = D.fill_gaps(s, 20)
+        self.assertEqual(s["press"][1:3], [62.0, 64.0])                 # 40 s: a straight line
+        self.assertEqual(s["press"][4:8], [None] * 4)                   # 80 s: too long, left
+        self.assertEqual(filled["press"], [[1, 2]])
+        self.assertIsNone(s["wh_conc"][1])                              # resting at nothing both sides: left
+        self.assertEqual(s["wh_conc"][4], 200.0)
+        self.assertEqual(filled["wh_conc"], [[4, 4]])
+        idle = {"press": [5.0, None, 60.0], "rate": [0.0, None, 10.0]}
+        self.assertEqual(D.fill_gaps(idle, 20), {})                     # the pumps off on one side
+        self.assertIsNone(idle["press"][1])
+
+    def test_a_chart_says_what_it_filled(self):
+        path = os.path.join(self.tmp.name, "short", "100010100101W500-short.csv")
+        # a 30 s dropout of every curve in the middle of a 20-minute stage
+        seconds_csv(path, [("3", "2019-05-03 08:00:00", 1200,
+                            lambda t: (-999.25,) * 4 if 600 <= t < 630 else (70.0 + t / 100.0, 12.0, 150.0, 150.0))])
+        s = D.chart_stage(D.read_seconds(path)["charts"][0], {})
+        self.assertEqual(set(s["filled"]), {"press", "rate", "wh_conc", "bh_conc"})
+        self.assertTrue(all(v is not None for v in s["series"]["press"]))
+        self.assertIn("filled with a straight line", s["notes"][-1])
+
     def test_charts_go_on_their_well_in_the_set(self):
         out = os.path.join(self.tmp.name, "set")
         tiny_ab_set(out)
