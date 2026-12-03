@@ -1,8 +1,6 @@
 {
+  "framework": null,
   "functions": {
-    "api/extract.py": {
-      "maxDuration": 60
-    },
     "api/records.js": {
       "maxDuration": 60
     }

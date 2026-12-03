@@ -1,0 +1,9 @@
+# The old Frac2CSV extractor's Python API is closed to everyone (lib/closed.js
+# answers its addresses with 404, and its page goes to the map). Leaving it out
+# keeps the deploy one Node app: Vercel will not deploy a Python app together
+# with the Node sign-in middleware.
+api/*.py
+pyproject.toml
+requirements.txt
+uv.lock
+.python-version
