@@ -12,7 +12,8 @@
 //              FracView (watch.js); alerts in the browser, a digest by email
 //   Settings   theme, text size, gamma colours, the quake filter, the map's and
 //              the well section's defaults, parent/child limits; they follow the
-//              account (account.js)
+//              account (account.js). And the apps linked to the account: Frac2CSV
+//              approves its readings to FracView once linked (api/records.js)
 //
 // A thing to show on the map goes to the map in place when this is the map,
 // and by its address otherwise (map.html?pads=…, or a hand-off in
@@ -69,6 +70,17 @@ async function mine(kind, body) {
   try {
     r = await fetch('/api/mine?k=' + kind, body ? { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
                                                : { credentials: 'same-origin', cache: 'no-store' });
+  } catch (e) { throw Error('That could not be reached. Check the connection and try again.'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(j.error || (r.status === 401 ? 'Sign in again first.' : 'That could not be reached. Try again in a moment.'));
+  return j;
+}
+// the approved-records API: linked apps (lib/records.js)
+async function records(action, body) {
+  let r;
+  try {
+    r = await fetch('/api/records?a=' + action, body ? { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+                                                    : { credentials: 'same-origin', cache: 'no-store' });
   } catch (e) { throw Error('That could not be reached. Check the connection and try again.'); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Error(j.error || (r.status === 401 ? 'Sign in again first.' : 'That could not be reached. Try again in a moment.'));
@@ -164,7 +176,7 @@ function home() {
   const tG = tile('groups', 'Groups', 'Pads gathered under a name: the prepared areas and your own.', () => show('groups'));
   const tD = tile('discover', 'Discover', 'Find wells by what was pumped, how they produced, their spacing and the earthquakes at their stages.', () => show('discover'));
   const tW = tile('watch', 'Watchlist', 'Pads you keep an eye on: new earthquakes and frac jobs near them, and new charts and production.', () => show('watch'));
-  const tSet = tile('settings', 'Settings', 'Light or dark, text size, gamma colours, the earthquake filter, defaults.', () => show('settings'));
+  const tSet = tile('settings', 'Settings', 'Light or dark, text size, gamma colours, the earthquake filter, defaults, linked apps.', () => show('settings'));
   tMap.em.textContent = onMap() ? 'Esc closes this menu' : '';
   tSet.em.textContent = `${store.get('stratum.theme') === 'dark' ? 'Dark' : 'Light'} · text ${({ s: 'small', m: 'default', l: 'large', xl: 'extra large' })[store.get('stratum.textSize') || 'm'] || 'default'}`;
   const recent = h('ul', { class: 'fvm-recent' }, h('li', { class: 'fvm-empty', text: 'Loading your sessions…' }));
@@ -671,6 +683,49 @@ function settings() {
       h('button', { type: 'button', text: 'Back to 400 m, 100 m, 90 days', onclick: () => { FVMetrics.setLimits(FVMetrics.DEF_LIMITS); prefsChanged(); show('settings'); } }));
   }).catch(() => spacing.remove());
 
+  // apps linked to the account: Frac2CSV approves its readings to FracView with the link
+  const appsList = h('div', { class: 'fvm-links' }, h('div', { class: 'fvm-empty', text: 'Loading…' }));
+  const codeBox = h('div', { class: 'fvm-linkcode', role: 'status', hidden: true });
+  const appsMsg = h('div', { class: 'fvm-msg', role: 'status' });
+  let linkWatch = 0;
+  const drawLinks = links => {
+    const rows = links.slice().sort((a, b) => String(b.created).localeCompare(String(a.created)));
+    appsList.replaceChildren(...(rows.length ? rows.map(l => h('div', { class: 'fvm-link' },
+      h('div', { class: 'what' }, h('b', { text: l.device }), h('span', { text: `Linked ${when(l.created)} · ${l.last_used ? 'last used ' + when(l.last_used) : 'not used yet'}` })),
+      h('button', { type: 'button', class: 'danger', text: 'Unlink', onclick: async () => {
+        if (!confirm(`Unlink “${l.device}”? It can’t approve to FracView again until it is linked again. What it approved stays.`)) return;
+        try { drawLinks((await records('unlink', { id: l.id })).links || []); appsMsg.textContent = `Unlinked “${l.device}”.`; } catch (e) { appsMsg.textContent = e.message; }
+      } }))) : [h('div', { class: 'fvm-empty', text: 'No apps linked yet.' })]));
+    return links;
+  };
+  const loadLinks = () => records('links').then(j => drawLinks(j.links || [])).catch(e => { appsList.replaceChildren(h('div', { class: 'fvm-empty', text: e.message })); return null; });
+  let known = loadLinks().then(l => new Set((l || []).map(x => x.id)));
+  const linkApp = async () => {
+    appsMsg.textContent = '';
+    let j;
+    try { j = await records('link-code', {}); } catch (e) { appsMsg.textContent = e.message; return; }
+    const ends = Date.parse(j.expires), before = await known;
+    codeBox.hidden = false;
+    codeBox.replaceChildren(h('div', { class: 'fvm-code', text: j.code }),
+      h('p', { text: 'In Frac2CSV, open Settings, FracView, and enter this code.' }),
+      h('small', { text: `It works once, until ${new Date(ends).toLocaleTimeString(undefined, { timeStyle: 'short' })}.` }));
+    // the list follows along while the code is showing, so the new link appears when the app uses it
+    clearInterval(linkWatch);
+    linkWatch = setInterval(async () => {
+      if (!codeBox.isConnected) { clearInterval(linkWatch); return; }
+      if (Date.now() > ends) { clearInterval(linkWatch); codeBox.replaceChildren(h('p', { text: 'That code has expired. Choose Link Frac2CSV for a new one.' })); return; }
+      const l = await loadLinks(), added = l && l.find(x => !before.has(x.id));
+      if (!added) return;
+      clearInterval(linkWatch);
+      known = Promise.resolve(new Set(l.map(x => x.id)));
+      codeBox.replaceChildren(h('p', { text: `Linked: ${added.device}. What it approves shows on the map for everyone signed in to FracView.` }));
+    }, 5000);
+  };
+  const apps = h('section', null, h('h2', { text: 'Linked apps' }),
+    h('p', { class: 'fvm-preview', style: 'margin-top:0', text: 'Once Frac2CSV is linked to your account, it can approve a report’s readings straight to FracView: they show on the well for everyone signed in, without a new build.' }),
+    h('div', { class: 'fvm-acts', style: 'margin-top:.8em' }, h('button', { type: 'button', class: 'go', text: 'Link Frac2CSV', onclick: linkApp })),
+    codeBox, appsMsg, appsList);
+
   const u = window.stratumUser;
   const account = h('section', null, h('h2', { text: 'Account' }),
     u ? h('dl', { class: 'fvm-kv' }, h('dt', { text: 'Name' }), h('dd', { text: u.name }), h('dt', { text: 'Email' }), h('dd', { text: u.email }), h('dt', { text: 'Role' }), h('dd', { text: u.role })) : null,
@@ -688,7 +743,7 @@ function settings() {
 
   main.append(h('div', { class: 'fvm-screen' }, h('h1', { text: 'Settings' }),
     h('p', { class: 'fvm-sub', text: 'Changes apply straight away, in every FracView window you have open.' }),
-    h('div', { class: 'fvm-set' }, appearance, quakes, defaults, spacing, account)));
+    h('div', { class: 'fvm-set' }, appearance, quakes, defaults, spacing, apps, account)));
 }
 
 // ---------- the buttons that open it ----------

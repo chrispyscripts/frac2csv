@@ -200,7 +200,7 @@ const stageAt = md => W.stages.find(s => md >= s.z0 && md <= s.z1) || null;
 // MD, from its geologist's report and its mud-log printouts.
 let COMMENTS = [], comOpen = false, comOn = -1;
 try { comOpen = localStorage.getItem('stratum.wsComments') === '1'; } catch (e) { /* private mode */ }
-const comFrom = c => c.from === 'report' ? "geologist's report" : 'mud-log printout';
+const comFrom = c => c.from === 'report' ? "geologist's report" : c.from === 'approved log' ? 'approved log' : 'mud-log printout';
 const comDepth = c => c.base > c.top + 0.05 ? `${fmt(c.top, 1)}–${fmt(c.base, 1)} m` : `${fmt(c.top, 1)} m`;
 const comRocks = c => Object.entries(c.rocks || {}).map(([r, v]) => r.charAt(0).toUpperCase() + r.slice(1) + (v != null ? ` ${Math.round(v)}%` : ''));
 // the comment at a depth: a description over it (the narrowest), else a remark within 3 m

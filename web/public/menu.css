@@ -141,6 +141,17 @@ html.fv-menu-open,html.fv-menu-open body{overflow:hidden}
 .fvm-pal button i{display:block;height:.55em;border-radius:.25em}
 .fvm-pal button[aria-pressed=true]{border-color:var(--m-acc);background:var(--m-acc-soft);color:var(--m-acc-text);font-weight:600}
 .fvm-preview{margin-top:.8em;padding:.7em .8em;border:1px dashed var(--m-edge);border-radius:.6em;color:var(--m-mut);font-size:.88em}
+/* settings: linked apps (a link code, and each app linked to the account) */
+.fvm-linkcode{margin-top:.9em;padding:.85em 1em;border:1px solid var(--m-acc);border-radius:.7em;background:var(--m-acc-soft)}
+.fvm-linkcode p{margin:.35em 0 .15em;font-size:.92em}
+.fvm-linkcode small{color:var(--m-mut);font-size:.82em}
+.fvm-code{font:700 1.75em/1.2 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em;color:var(--m-acc-text);user-select:all}
+.fvm-links{display:flex;flex-direction:column;gap:.45em;margin-top:.6em}
+.fvm-links .fvm-empty{padding:.3em 0}
+.fvm-link{display:flex;align-items:center;gap:.8em;padding:.6em .75em;border:1px solid var(--m-line);border-radius:.65em;background:var(--m-raise)}
+.fvm-link .what{flex:1;min-width:0;display:flex;flex-direction:column;gap:.1em}
+.fvm-link b{font-weight:600;font-size:.93em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fvm-link span{color:var(--m-mut);font-size:.8em}
 
 /* discover */
 .fvm-tool{display:block}

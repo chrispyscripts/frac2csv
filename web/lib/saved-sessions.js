@@ -25,25 +25,47 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b
 const str = (v, n) => typeof v === 'string' ? v.slice(0, n) : '';
 
 // the store, as the Blob SDK gives it: read -> {data, etag} | null; write throws {conflict:true}
-// when the file changed since it was read (or exists, when it was to be created)
+// when the file changed since it was read (or exists, when it was to be created).
+// Raw files too, for approved records (lib/records.js): readBytes -> {bytes (a Buffer), etag} | null,
+// writeBytes as write, list(prefix) -> [{pathname, size}], and remove takes one path or a list.
 export async function blobStore() {
-  const { get, put, del, BlobPreconditionFailedError } = await import('@vercel/blob');
+  const { get, put, del, list, BlobPreconditionFailedError } = await import('@vercel/blob');
+  const conflict = e => e instanceof BlobPreconditionFailedError || /already exists/i.test(String(e && e.message));
+  const putFile = async (path, body, contentType, { create = false, ifMatch } = {}) => {
+    try {
+      await put(path, body, { access: 'private', contentType, addRandomSuffix: false,
+        allowOverwrite: !create, cacheControlMaxAge: 60, ...(ifMatch ? { ifMatch } : {}) });
+    } catch (e) {
+      if (conflict(e)) throw Object.assign(Error('conflict'), { conflict: true });
+      throw e;
+    }
+  };
+  const getFile = async path => {
+    const r = await get(path, { access: 'private', useCache: false });
+    return r && r.statusCode === 200 && r.stream ? r : null;
+  };
   return {
     async read(path) {
-      const r = await get(path, { access: 'private', useCache: false });
-      if (!r || r.statusCode !== 200 || !r.stream) return null;
-      return { data: JSON.parse(await new Response(r.stream).text()), etag: r.blob.etag };
+      const r = await getFile(path);
+      return r ? { data: JSON.parse(await new Response(r.stream).text()), etag: r.blob.etag } : null;
     },
-    async write(path, data, { create = false, ifMatch } = {}) {
-      try {
-        await put(path, JSON.stringify(data), { access: 'private', contentType: 'application/json', addRandomSuffix: false,
-          allowOverwrite: !create, cacheControlMaxAge: 60, ...(ifMatch ? { ifMatch } : {}) });
-      } catch (e) {
-        if (e instanceof BlobPreconditionFailedError || /already exists/i.test(String(e && e.message))) throw Object.assign(Error('conflict'), { conflict: true });
-        throw e;
-      }
+    write: (path, data, opts) => putFile(path, JSON.stringify(data), 'application/json', opts),
+    async readBytes(path) {
+      const r = await getFile(path);
+      return r ? { bytes: Buffer.from(await new Response(r.stream).arrayBuffer()), etag: r.blob.etag } : null;
     },
-    remove: path => del(path),
+    writeBytes: (path, bytes, opts = {}) => putFile(path, bytes, opts.contentType || 'application/octet-stream', opts),
+    async list(prefix) {
+      const out = [];
+      let cursor;
+      do {
+        const page = await list({ prefix, cursor, limit: 1000 });
+        for (const b of page.blobs) out.push({ pathname: b.pathname, size: b.size });
+        cursor = page.hasMore ? page.cursor : null;
+      } while (cursor);
+      return out;
+    },
+    remove: path => (Array.isArray(path) && !path.length ? Promise.resolve() : del(path)),
   };
 }
 
