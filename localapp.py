@@ -44,6 +44,7 @@ import pipeline_export as pe    # noqa: E402
 import wellsight_server as wss  # noqa: E402  WellSight logs -> LAS + printout
 import survey_tool                # noqa: E402  Directional Survey tool
 import geology_tool               # noqa: E402  Geology tool
+import fracview_link as fvl        # noqa: E402  Approve: readings to FracView
 
 PALETTE = ["#1d5bd8", "#b02e2e", "#1e7a34", "#7a3b9b", "#b0731f", "#0f7d7d",
            "#5a5f6e", "#8a2f5e"]
@@ -810,6 +811,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/local-info":
             return self._json(200, {"local": True, "version": VERSION,
                                     "raster": pipeline.raster_available()})
+        if p == "/api/fracview":
+            return self._json(200, fvl.Link(data_dir("fracview")).status())
+        if p == "/api/fracview-uwi":            # a UWI as typed -> the key FracView files it under
+            from urllib.parse import urlparse, parse_qs
+            text = (parse_qs(urlparse(self.path).query).get("text") or [""])[0]
+            return self._json(200, {"uwi": fvl.uwi_key(text)})
         if p == "/api/screenshot":
             shot, why = grab_screen()
             if not shot:
@@ -870,6 +877,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _fracview(self, fn):
+        try:
+            return self._json(200, fn(fvl.Link(data_dir("fracview"))))
+        except fvl.FracViewError as e:
+            code = e.status if e.status in (400, 401, 403, 404, 409, 410, 413) else 502
+            return self._json(code, {"error": str(e)})
+
     def do_POST(self):
         try:
             n = int(self.headers.get("Content-Length", 0))
@@ -916,6 +930,40 @@ class Handler(BaseHTTPRequestHandler):
             # the Directional Survey and Geology tools (their own windows,
             # opened from the menu): a survey report / table, or a
             # geologist's report, read -> stations / samples and tops + CSV
+            # Approve: link this app to FracView with a code from FracView's
+            # Settings, and send a record (fracview_link.py)
+            if self.path == "/api/fracview-link":
+                return self._fracview(lambda L: L.link(req.get("code"), req.get("base") or None))
+            if self.path == "/api/fracview-unlink":
+                return self._fracview(lambda L: L.unlink())
+            # the Survey and Geology windows hand over the tool's own result
+            if self.path == "/api/fracview-approve-tool":
+                build = fvl.BUILDERS.get(req.get("kind"))
+                uwi = fvl.uwi_key(req.get("uwi"))
+                if not build or not isinstance(req.get("result"), dict):
+                    return self._json(400, {"error": "Nothing to approve."})
+                if not uwi:
+                    return self._json(400, {"error": "That is not a UWI FracView can file under."})
+                rec = build(req["result"], uwi, req.get("asRead") or req.get("uwi"), req.get("how") or "typed", VERSION)
+                return self._fracview(lambda L: L.approve(rec, req.get("note", "")))
+            # a log the Lab opened (from its file, or read off its printout)
+            if self.path == "/api/fracview-approve-log":
+                rec = wss._get(req.get("id"))
+                uwi = fvl.uwi_key(req.get("uwi"))
+                if not rec:
+                    return self._json(404, {"error": "That log is no longer loaded; drop it again."})
+                if not uwi:
+                    return self._json(400, {"error": "That is not a UWI FracView can file under."})
+                las = rec.get("las")
+                record = fvl.log_record(rec["payload"], las[1] if las else None, uwi, req.get("asRead") or req.get("uwi"),
+                                        req.get("how") or "typed", VERSION, rec.get("native") or rec.get("printout_raw"))
+                return self._fracview(lambda L: L.approve(record, req.get("note", "")))
+            if self.path == "/api/fracview-approve":
+                rec = req.get("record")
+                src = req.get("srcPath") or ""
+                if isinstance(rec, dict) and isinstance(rec.get("source"), dict) and src in ALLOWED_FILES:
+                    rec["source"].update(fvl.file_facts(src))
+                return self._fracview(lambda L: L.approve(rec, req.get("note", "")))
             if self.path == "/api/survey":
                 with _READ_GATE:
                     return self._json(*survey_tool.api(req))

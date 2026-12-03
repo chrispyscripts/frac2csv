@@ -50,6 +50,15 @@
   .btn.primary { background:var(--carmine); border-color:var(--carmine); color:#fff; }
   .btn.primary:hover { background:var(--carmine-dk); }
   .btn:disabled { opacity:.5; cursor:default; border-color:var(--line); }
+  .apr { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; padding:10px 16px;
+         background:var(--panel); border-bottom:1px solid var(--line); font-size:13px; }
+  .apr input { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px;
+               background:var(--bg, #fff); color:inherit; }
+  .apr #apruwi { width:230px; font-family:var(--mono); }
+  .apr #aprnote { flex:1 1 200px; min-width:0; }
+  .apr .k { font-family:var(--mono); }
+  .apr .bad { color:var(--carmine); }
+  .apr .msg { flex-basis:100%; }
   .main { flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden; }
   .bar { display:flex; gap:10px 12px; align-items:center; flex-wrap:wrap; padding:12px 16px;
          background:var(--panel); border-bottom:1px solid var(--line); }
@@ -115,7 +124,18 @@
         <h1 id="t_uwi"></h1>
         <div class="sub" id="t_sub"></div>
       </div>
+      <button type="button" class="btn" id="aprbtn" hidden
+              title="Send this well's sample descriptions and tops to FracView, filed under its UWI">✓ Approve…</button>
       <button type="button" class="btn primary" id="savecur">⬇ Samples CSV</button>
+    </div>
+    <div class="apr" id="apr" hidden>
+      <label for="apruwi">UWI</label>
+      <input type="text" id="apruwi" spellcheck="false" autocomplete="off" placeholder="100/06-12-034-21W4/00">
+      <span id="aprkey"></span>
+      <input type="text" id="aprnote" maxlength="500" placeholder="Note (optional)">
+      <button type="button" class="btn primary" id="aprgo" disabled>Approve</button>
+      <button type="button" class="btn" id="aprcancel">Cancel</button>
+      <div class="msg" id="aprmsg"></div>
     </div>
     <div class="facts" id="facts" hidden></div>
     <div class="warns" id="warns"></div>
@@ -247,6 +267,7 @@ function esc(s) {
 function num(v) { return v === null || v === undefined ? "" : (+v).toFixed(2); }
 function rng(s) { return `${(+s.top).toFixed(s.top % 1 ? 2 : 1)}–${(+s.base).toFixed(s.base % 1 ? 2 : 1)}`; }
 function pick(i) {
+  if ($("apr")) $("apr").hidden = true;
   sel = i;
   renderList();
   const w = reports[i];
@@ -318,12 +339,70 @@ document.addEventListener("keydown", e => {
     pick(Math.max(0, Math.min(reports.length - 1, sel + (e.key === "ArrowDown" ? 1 : -1))));
   }
 });
+// ---------- Approve: this well's geology to FracView, under its UWI ----------
+// The desktop app builds the record from the tool's result (fracview_link.py)
+// and sends it with the token it was linked with in the Lab's Settings.
+let aprFrom = { text: "", how: "typed" }, aprKey = null, aprSeq = 0;
+async function aprCheck() {
+  const text = $("apruwi").value.trim(), my = ++aprSeq;
+  let k = null;
+  if (text) { try { k = (await (await fetch("/api/fracview-uwi?text=" + encodeURIComponent(text))).json()).uwi; } catch (e) { k = null; } }
+  if (my !== aprSeq) return;
+  aprKey = k;
+  $("aprkey").innerHTML = k ? `Filed as <span class="k">${k.display.replace(/[<&]/g, "")}</span>`
+    : text ? `<span class="bad">Not a UWI FracView can file under</span>` : "";
+  $("aprgo").disabled = !k;
+}
+async function aprOpen() {
+  const w = reports[sel];
+  if (!w || !w.res) return;
+  $("apr").hidden = false;
+  $("aprmsg").textContent = "";
+  $("aprnote").value = "";
+  aprFrom = { text: w.res.uwi || "", how: w.res.uwi ? "read" : "typed" };
+  $("apruwi").value = aprFrom.text;
+  await aprCheck();
+  if (aprKey) { $("apruwi").value = aprKey.display; aprFrom.text = aprKey.display; }
+  try {
+    const s = await (await fetch("/api/fracview")).json();
+    if (!s.linked) $("aprmsg").textContent = "This app is not linked to FracView yet: in the Lab, open Settings, FracView.";
+  } catch (e) { /* the send says so */ }
+}
+async function aprGo() {
+  const w = reports[sel];
+  if (!w || !w.res || !aprKey) return;
+  const typed = $("apruwi").value.trim() !== aprFrom.text;
+  const result = Object.fromEntries(Object.entries(w.res).filter(([k]) => !/csv$/.test(k)));
+  $("aprgo").disabled = true;
+  $("aprmsg").textContent = "Sending to FracView…";
+  try {
+    const r = await fetch("/api/fracview-approve-tool", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "geology", result, uwi: $("apruwi").value, asRead: typed ? $("apruwi").value : (w.res.uwi || ""),
+                             how: typed ? "typed" : aprFrom.how, note: $("aprnote").value }) });
+    const j = await r.json().catch(() => ({ error: "No answer from the desktop app." }));
+    if (!r.ok) throw new Error(j.error || ("Not sent (" + r.status + ")"));
+    const p = j.replaced;
+    $("aprmsg").textContent = j.same ? `FracView already has this exact reading under ${aprKey.display}. Nothing changed.`
+      : `Approved: in FracView under ${aprKey.display}.` + (p ? ` It replaces the approval of ${String(p.approved_at || "").slice(0, 10)}` + (p.by_name ? ` by ${p.by_name}` : "") + "." : "");
+  } catch (e) {
+    $("aprmsg").innerHTML = `<span class="bad">${String(e.message).replace(/[<&]/g, "")}</span>`;
+    $("aprgo").disabled = false;
+  }
+}
+$("aprbtn").addEventListener("click", aprOpen);
+$("apruwi").addEventListener("input", aprCheck);
+$("aprgo").addEventListener("click", aprGo);
+$("aprcancel").addEventListener("click", () => { $("apr").hidden = true; });
+
 window.addEventListener("message", e => {
   if (e.origin !== location.origin || !e.data || e.data.type !== "tool-files") return;
   readAll(e.data.files || []);
 });
 fetch("/api/local-info").then(r => r.ok ? r.json() : null).then(j => {
   local = !!(j && j.local);
+  $("aprbtn").hidden = true;
+  // Approve shows once FracView takes linked apps (or this app is linked)
+  if (local) fetch("/api/fracview").then(r => r.json()).then(s => { $("aprbtn").hidden = !(s.linked || s.available); }).catch(() => {});
   $("weboff").hidden = local;
 }).catch(() => { local = false; $("weboff").hidden = false; });
 if (window.opener) {

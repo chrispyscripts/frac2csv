@@ -67,6 +67,11 @@
   .btn.on { background:var(--carmine); border-color:var(--carmine); color:#fff; }
   .btn.primary { background:var(--carmine); border-color:var(--carmine); color:#fff; }
   .btn.primary:hover { background:var(--carmine-dk); color:#fff; }
+  #apprmodal .apprsum { font-size:13px; line-height:1.5; color:var(--ink); }
+  #apprmodal .apprkey { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12.5px; }
+  #apprmodal .apprbad { color:var(--carmine); }
+  .fvmsg { font-size:12.5px; margin-top:6px; }
+  .fvmsg.bad { color:var(--carmine); }
   /* settings modal */
   .modalback { position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:50;
                display:flex; align-items:flex-start; justify-content:center; padding-top:70px; }
@@ -702,6 +707,8 @@
         <div class="exfoot" id="exfoot"></div>
       </div>
     </div>
+    <button type="button" class="btn" id="approvebtn" hidden
+            title="Send this report's stages, or this log, to FracView, filed under the well's UWI">✓ Approve…</button>
     <button type="button" class="btn" id="lasbtn"
             title="Open the LAS viewer in a window of its own: open or drop .las files to plot their
 curves and see their header, checks and text, with a printout PDF beside them">LAS viewer ↗</button>
@@ -732,6 +739,36 @@ curves and see their header, checks and text, with a printout PDF beside them">L
         <div class="setrow" style="display:flex;gap:8px;justify-content:flex-end">
           <button type="button" class="btn" id="exoptscancel">Cancel</button>
           <button type="button" class="btn primary" id="exoptsgo">Export</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Approve: this file's stages to FracView, under the well's UWI -->
+  <div class="modalback" id="apprback" hidden>
+    <div class="modal" id="apprmodal" role="dialog" aria-label="Approve for FracView" style="max-width:480px">
+      <div class="modalhead">
+        <span>Approve for FracView</span>
+        <button type="button" class="x" id="apprclose" title="Close">&times;</button>
+      </div>
+      <div class="modalbody">
+        <div class="setrow col">
+          <div class="setlabel">UWI <span class="sethint" id="apprhow"></span></div>
+          <div class="destrow"><input type="text" id="appruwi" spellcheck="false" autocomplete="off"
+               placeholder="100/06-12-034-21W4/00"></div>
+          <div class="excolsnote" id="apprkey"></div>
+        </div>
+        <div class="setrow col">
+          <div class="apprsum" id="apprsum"></div>
+        </div>
+        <div class="setrow col">
+          <div class="setlabel">Note <span class="sethint">optional, shown with the approval</span></div>
+          <div class="destrow"><input type="text" id="apprnote" maxlength="500" spellcheck="true"></div>
+        </div>
+        <div class="setrow excolsnote" id="apprmsg"></div>
+        <div class="setrow" style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" class="btn" id="apprcancel">Cancel</button>
+          <button type="button" class="btn primary" id="apprgo">Approve</button>
         </div>
       </div>
     </div>
@@ -808,6 +845,20 @@ curves and see their header, checks and text, with a printout PDF beside them">L
             <input type="range" id="tipscale" min="100" max="250" step="10" value="100">
             <span class="sliderval" id="tipscaleval">1.0×</span>
           </div>
+        </div>
+        <div class="setrow col" id="fvrow" hidden>
+          <div class="setlabel">FracView
+            <span class="sethint" id="fvhint">Approve sends a file's stages to FracView. To link this
+              app, open FracView's Settings, Linked apps, press Link Frac2CSV and type the code here.</span></div>
+          <div class="destrow" id="fvlinkrow">
+            <input type="text" id="fvcode" placeholder="Code from FracView" spellcheck="false" autocomplete="off">
+            <button type="button" class="btn primary" id="fvlink">Link</button>
+          </div>
+          <div class="destrow" id="fvlinkedrow" hidden>
+            <span class="excolsnote" id="fvstatus" style="flex:1"></span>
+            <button type="button" class="btn" id="fvunlink">Unlink</button>
+          </div>
+          <div class="fvmsg" id="fvmsg"></div>
         </div>
         <div class="setrow col">
           <div class="setlabel">Destination folder
@@ -1230,6 +1281,7 @@ let localInfo = null;
 fetch("/api/local-info").then(r => r.ok ? r.json() : null)
   .then(j => {
     localInfo = j; refreshDestUI();
+    fvRefresh();
     homeLocal(!!(j && j.local));
     // index the WellSight printouts folder now, so the first log dropped
     // does not wait for a walk of a whole drive
@@ -11565,6 +11617,261 @@ function relabel() {
     renderDlbar(current.well);
   }
 }
+
+// ---------- Approve: a file's stages to FracView, under the well's UWI ----------
+//
+// The record is FracView's (fracview-file-map.vercel.app/record-format), kind
+// "frac": the stages exactly as the seconds export writes them (wellModel, with
+// no columns left out), the file's tables and its notes. The desktop app gives
+// it its id, compresses it and sends it with the token this app was linked
+// with (fracview_link.py). Desktop only for now: the web Lab has no link.
+let fvState = { linked: false };
+async function fvRefresh() {
+  if (!isLocal()) { fvPaint(); return; }
+  try { fvState = await (await fetch("/api/fracview")).json(); }
+  catch (e) { fvState = { linked: false }; }
+  fvPaint();
+}
+function fvPaint(msg, bad) {
+  // shown in the desktop app once FracView takes linked apps (or this app is linked)
+  const local = isLocal() && !!(fvState.linked || fvState.available);
+  $("fvrow").hidden = !local;
+  $("approvebtn").hidden = !local;
+  $("fvlinkrow").hidden = !!fvState.linked;
+  $("fvlinkedrow").hidden = !fvState.linked;
+  $("fvstatus").textContent = fvState.linked
+    ? `Linked to FracView as ${fvState.account || "your account"}` + (fvState.device ? ` (${fvState.device})` : "") : "";
+  $("fvmsg").textContent = msg || "";
+  $("fvmsg").className = "fvmsg" + (bad ? " bad" : "");
+}
+async function fvLink() {
+  const code = $("fvcode").value.trim();
+  if (!code) { fvPaint("Type the code FracView shows.", true); return; }
+  $("fvlink").disabled = true;
+  try {
+    fvState = await postJson("/api/fracview-link", { code });
+    $("fvcode").value = "";
+    fvPaint("Linked. Approve is ready.");
+  } catch (e) { fvPaint(e.message, true); }
+  finally { $("fvlink").disabled = false; }
+}
+async function fvUnlink() {
+  try { fvState = await postJson("/api/fracview-unlink", {}); fvPaint("Unlinked."); }
+  catch (e) { fvPaint(e.message, true); }
+}
+$("fvlink").addEventListener("click", fvLink);
+$("fvcode").addEventListener("keydown", e => { if (e.key === "Enter") fvLink(); });
+$("fvunlink").addEventListener("click", fvUnlink);
+
+// The same rules as fracview_link.uwi_key: a UWI as written -> its 16-character
+// key and usual form, or null. The UWI names the bottom hole; the last two
+// characters are the event sequence (00 the first hole).
+function uwiKey(text) {
+  const s = String(text || "").replace(/\s+/g, "").toUpperCase();
+  if (!s) return null;
+  const p = (v, n) => String(+v).padStart(n, "0");
+  const dls = (pre, lsd, sec, twp, rge, mer, ev) => {
+    if (!(+lsd >= 1 && +lsd <= 16 && +sec >= 1 && +sec <= 36 && +twp >= 1 && +twp <= 126 &&
+          +rge >= 1 && +rge <= 34 && +mer >= 1 && +mer <= 7)) return null;
+    const e = p(ev || 0, 2);
+    return { key: `${pre}${p(lsd, 2)}${p(sec, 2)}${p(twp, 3)}${p(rge, 2)}W${mer}${e}`,
+             display: `${pre}/${p(lsd, 2)}-${p(sec, 2)}-${p(twp, 3)}-${p(rge, 2)}W${mer}/${e}` };
+  };
+  const nts = (pre, q, unit, blk, sheet, letter, num, ev) => {
+    if (!(+unit >= 1 && +unit <= 100 && +num >= 1 && +num <= 16)) return null;
+    const e = p(ev || 0, 2);
+    return { key: `${pre}${q}${p(unit, 3)}${blk}${p(sheet, 3)}${letter}${p(num, 2)}${e}`,
+             display: `${pre}/${q}-${p(unit, 3)}-${blk}/${p(sheet, 3)}-${letter}-${p(num, 2)}/${e}` };
+  };
+  let m;
+  if ((m = s.match(/^(1[0-9A-Z]{2})(\d{2})(\d{2})(\d{3})(\d{2})W(\d)(\d{2})$/))) return dls(...m.slice(1));
+  if ((m = s.match(/^(2[0-9A-Z]{2})([A-D])(\d{3})([A-L])(\d{3})([A-P])(\d{2})(\d{2})$/))) return nts(...m.slice(1));
+  if ((m = s.match(/^(1[0-9A-Z]{2})\/(\d{1,2})-(\d{1,2})-(\d{1,3})-(\d{1,2})W(\d)(?:\/(\d{1,2}))?$/))) return dls(...m.slice(1));
+  if ((m = s.match(/^(\d{1,2})-(\d{1,2})-(\d{1,3})-(\d{1,2})W(\d)$/))) return dls("100", ...m.slice(1), null);
+  if ((m = s.match(/^(?:(2[0-9A-Z]{2})\/)?([A-D])-?(\d{1,3})-([A-L])\/0?(\d{2,3})-([A-P])-(\d{1,2})(?:\/(\d{1,2}))?$/)))
+    return nts(m[1] || "200", ...m.slice(2));
+  return null;
+}
+// where a file's UWI comes from: the charts' own text, else the file name
+function fileUwi(entry) {
+  for (const st of (entry.well && entry.well.stages) || [])
+    if (st.meta && st.meta.uwi && uwiKey(st.meta.uwi)) return { text: st.meta.uwi, how: "read" };
+  const m = String(entry.name || "").match(/(?:^|[^0-9A-Z])((?:1[0-9A-Z]{2}\d{9}W\d\d{2})|(?:2[0-9A-Z]{2}[A-D]\d{3}[A-L]\d{3}[A-P]\d{4}))(?![0-9A-Z])/i);
+  if (m && uwiKey(m[1])) return { text: m[1], how: "file name" };
+  return { text: "", how: "typed" };
+}
+// a log's UWI: its header (the decoder's well_id, or what a printout prints), else the file name
+function logUwi(entry) {
+  const p = (entry.ws && entry.ws.payload) || {};
+  if (p.uwi && uwiKey(p.uwi)) return { text: p.uwi, how: "read" };
+  const m = String(p.file || entry.name || "").match(/(?:^|[^0-9A-Z])((?:1[0-9A-Z]{2}\d{9}W\d\d{2})|(?:2[0-9A-Z]{2}[A-D]\d{3}[A-L]\d{3}[A-P]\d{4}))(?![0-9A-Z])/i);
+  if (m && uwiKey(m[1])) return { text: m[1], how: "file name" };
+  return { text: "", how: "typed" };
+}
+// what a log's record will hold, for the Approve window (the record itself is
+// built by the desktop app from the same reading: fracview_link.log_record)
+function logSummary(entry) {
+  const p = entry.ws.payload || {};
+  const curves = (p.curves || []).map(c => c.mnemonic).filter(Boolean);
+  const d = p.descriptions || {};
+  const bits = [];
+  bits.push(curves.length ? `<b>${curves.length}</b> curve${curves.length === 1 ? "" : "s"} (${escHtml(curves.slice(0, 8).join(", "))}${curves.length > 8 ? ", …" : ""})` : "no curves");
+  if (p.slide) bits.push("SLIDE");
+  if ((p.rocks || []).length) bits.push(`${p.rocks.length} rock intervals`);
+  if ((d.samples || []).length) bits.push(`${d.samples.length} descriptions`);
+  if ((d.tops || []).length) bits.push(`${d.tops.length} formation tops`);
+  const range = p.top != null && p.bottom != null ? `${(+p.top).toFixed(1)}–${(+p.bottom).toFixed(1)} m` : "";
+  const from = p.source === "pdf" ? "read off its printout" : "from the log file itself";
+  return { html: bits.join(" &middot; ") + (range ? `<br>${range} ${escHtml(p.axis || "")}`.trimEnd() : "") +
+                 `<br><b>${escHtml(p.file || entry.name || "")}</b>, ${from}, as Save LAS writes its curves.` +
+                 `<br>Approving replaces this well's earlier approval of a log ${from}; the earlier one stays in its history.`,
+           empty: !curves.length && !p.slide && !(p.rocks || []).length && !(d.samples || []).length && !(d.tops || []).length };
+}
+// the file's stages as a FracView record, kind "frac" (id added by the app)
+function fracRecord(entry, uwi, asRead, how) {
+  const stages = entry.well.stages;
+  const saved = settings.colDrop;
+  settings.colDrop = {};                  // the record carries every column
+  let m;
+  try { m = wellModel(stages, entry.name); } finally { settings.colDrop = saved; }
+  const at = c => m.head.indexOf(c);
+  const cols = CANON.filter(c => at(c) >= 0);
+  // the page and template each printed stage came from
+  const pageOf = {}, tmplOf = {}, count = {};
+  for (const st of stages) {
+    const key = st.meta.stage || "?";
+    const lbl = stageNameGet(key, entry.name) || (String(key) === "?" || String(key) === "" ? null : stageDisplay(String(key)));
+    if (lbl != null && !(lbl in pageOf)) { pageOf[lbl] = st.page != null ? st.page : null; tmplOf[lbl] = st.source || ""; }
+    count[st.source || ""] = (count[st.source || ""] || 0) + 1;
+  }
+  const pages = stages.map(st => st.page).filter(v => typeof v === "number");
+  const recStages = m.blocks.map(b => {
+    const rows = b.rows;
+    const step = rows.length > 1 ? (rows[1][3] - rows[0][3]) || 1 : 1;
+    const num = /^\d+$/.test(String(b.label)) ? +b.label : null;
+    const channels = cols.map(c => ({
+      name: c, raw: c, unit: m.unitRow[at(c)] || "", decimals: 5,
+      values: rows.map(r => r[at(c)] == null ? null : +(+r[at(c)]).toFixed(5)) }))
+      .filter(ch => ch.values.some(v => v != null));
+    return { label: String(b.label), number: num, seq: +b.stage,
+             start: rows.length ? String(rows[0][2]).replace(" ", "T") : null,
+             duration_s: rows.length * step, step_s: step, interval: null,
+             page: b.label in pageOf ? pageOf[b.label] : null,
+             template: b.label in tmplOf ? tmplOf[b.label] : "",
+             channels, quality: [] };
+  });
+  const tables = (entry._tables || []).map(t => ({ title: String(t.title || ""), columns: t.columns || [],
+                                                   units: [], rows: t.rows || [] }));
+  const wellName = ((entry._tables || []).find(t => t.well) || {}).well || "";
+  const reader = Object.keys(count).sort((a, b) => count[b] - count[a])[0] || "";
+  const image = stages.some(st => fromImage(st.source));
+  return {
+    format: "fracview-record", version: 1, kind: "frac",
+    uwi: { key: uwi.key, display: uwi.display, as_read: asRead, how },
+    well: { name: String(wellName), province: uwi.key[0] === "2" ? "BC" : null, wa: null, licence: null,
+            surface_location: null, lat: null, lon: null },
+    depth: { units: "m", ref: "MD", datum: null },
+    source: { file: baseName(entry.name || ""), sha256: null, bytes: null,
+              type: image ? "scanned" : "frac-report-pdf",
+              pages: pages.length ? [Math.min(...pages), Math.max(...pages)] : null,
+              provider: wellProviderOf(stages) },
+    tool: { app: "Frac2CSV", version: (localInfo && localInfo.version) || "", reader },
+    approval: null,
+    checks: (entry.notes || []).slice(0, 200).map(x => ({ severity: "info", kind: "note", text: String(x).slice(0, 500) })),
+    data: { stages: recStages, tables },
+  };
+}
+let apprEntry = null, apprFrom = null, apprKind = "frac";
+function apprKeyShow() {
+  const k = uwiKey($("appruwi").value);
+  const edited = $("appruwi").value.trim() !== (apprFrom ? apprFrom.text : "");
+  $("apprhow").textContent = !$("appruwi").value.trim() ? "type the well's UWI (its bottom hole)"
+    : edited ? "typed" : apprFrom.how === "read" ? "read from the report" : "from the file name";
+  $("apprkey").innerHTML = k
+    ? `Filed in FracView as <span class="apprkey">${escHtml(k.display)}</span>`
+    : ($("appruwi").value.trim() ? `<span class="apprbad">That is not a UWI FracView can file under.</span>` : "");
+  $("apprgo").disabled = !k || !fvState.linked || !apprEntry;
+  return k;
+}
+function openApprove() {
+  const e = current && current.entry;
+  apprKind = e && e.ws ? "log" : "frac";
+  apprEntry = apprKind === "log" ? e : e && e.well && e.well.stages && e.well.stages.length ? e : null;
+  $("apprmsg").textContent = "";
+  $("apprnote").value = "";
+  if (apprKind === "log") {
+    apprFrom = logUwi(apprEntry);
+    $("appruwi").value = apprFrom.text ? (uwiKey(apprFrom.text) || {}).display || apprFrom.text : "";
+    apprFrom.text = $("appruwi").value;
+    const s = logSummary(apprEntry);
+    $("apprsum").innerHTML = s.empty ? "This log has nothing to approve: no curves, rocks, descriptions or tops were read." : s.html;
+    if (s.empty) apprEntry = null;
+  } else if (!apprEntry) {
+    $("appruwi").value = ""; apprFrom = { text: "", how: "typed" };
+    $("apprsum").textContent = "Pick a frac report with stages first.";
+  } else {
+    apprFrom = fileUwi(apprEntry);
+    $("appruwi").value = apprFrom.text ? (uwiKey(apprFrom.text) || {}).display || apprFrom.text : "";
+    apprFrom.text = $("appruwi").value;
+    const rec = fracRecord(apprEntry, { key: "100010100101W100", display: "" }, "", "typed");
+    const chans = [...new Set(rec.data.stages.flatMap(s => s.channels.map(c => c.name)))];
+    $("apprsum").innerHTML =
+      `<b>${rec.data.stages.length}</b> stage${rec.data.stages.length === 1 ? "" : "s"}` +
+      (chans.length ? ` &middot; ${escHtml(chans.join(", "))}` : "") +
+      (rec.data.tables.length ? ` &middot; ${rec.data.tables.length} table${rec.data.tables.length === 1 ? "" : "s"}` : "") +
+      `<br>From <b>${escHtml(rec.source.file)}</b> (${escHtml(rec.source.provider)}), as the seconds export writes it.` +
+      `<br>Approving replaces this well's earlier frac approval in FracView; the earlier one stays in its history.`;
+  }
+  if (!fvState.linked)
+    $("apprmsg").innerHTML = `This app is not linked to FracView yet. <a href="#" id="apprtoset">Link it in Settings</a>.`;
+  apprKeyShow();
+  $("apprback").hidden = false;
+  const go = $("apprtoset");
+  if (go) go.addEventListener("click", ev => { ev.preventDefault(); $("apprback").hidden = true; openSettings(); });
+}
+async function doApprove() {
+  const k = apprKeyShow();
+  if (!k || !apprEntry) return;
+  const typed = $("appruwi").value.trim() !== apprFrom.text;
+  if (apprKind === "log") return doApproveLog(k, typed);
+  const rec = fracRecord(apprEntry, k, typed ? $("appruwi").value.trim() : (fileUwi(apprEntry).text || $("appruwi").value.trim()),
+                         typed ? "typed" : apprFrom.how);
+  $("apprgo").disabled = true;
+  $("apprmsg").textContent = "Sending to FracView…";
+  try {
+    const out = await postJson("/api/fracview-approve",
+                               { record: rec, note: $("apprnote").value, srcPath: apprEntry._srcPath || "" });
+    const r = out.replaced;
+    $("apprmsg").textContent = out.same
+      ? `FracView already has this exact reading under ${k.display}. Nothing changed.`
+      : `Approved: in FracView under ${k.display}.` + (r ? ` It replaces the approval of ${String(r.approved_at || "").slice(0, 10)}` +
+          (r.by_name ? ` by ${r.by_name}` : "") + "." : "");
+  } catch (e) {
+    $("apprmsg").innerHTML = `<span class="apprbad">${escHtml(e.message)}</span>`;
+    $("apprgo").disabled = false;
+  }
+}
+async function doApproveLog(k, typed) {
+  const asRead = typed ? $("appruwi").value.trim() : (logUwi(apprEntry).text || $("appruwi").value.trim());
+  $("apprgo").disabled = true;
+  $("apprmsg").textContent = "Sending to FracView…";
+  try {
+    const out = await postJson("/api/fracview-approve-log", { id: apprEntry.ws.id, uwi: $("appruwi").value, asRead,
+                                                            how: typed ? "typed" : apprFrom.how, note: $("apprnote").value });
+    const r = out.replaced;
+    $("apprmsg").textContent = out.same
+      ? `FracView already has this exact reading under ${k.display}. Nothing changed.`
+      : `Approved: in FracView under ${k.display}.` + (r ? ` It replaces the approval of ${String(r.approved_at || "").slice(0, 10)}` +
+          (r.by_name ? ` by ${r.by_name}` : "") + "." : "");
+  } catch (e) {
+    $("apprmsg").innerHTML = `<span class="apprbad">${escHtml(e.message)}</span>`;
+    $("apprgo").disabled = false;
+  }
+}
+$("approvebtn").addEventListener("click", openApprove);
+$("appruwi").addEventListener("input", apprKeyShow);
+$("apprgo").addEventListener("click", doApprove);
+for (const id of ["apprclose", "apprcancel"]) $(id).addEventListener("click", () => { $("apprback").hidden = true; });
 
 // ---------- Export panel: Seconds/Summary x current/all ----------
 const isLocal = () => !!(localInfo && localInfo.local);
