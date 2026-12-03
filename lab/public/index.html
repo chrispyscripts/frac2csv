@@ -16,6 +16,8 @@
 <script>window.PDFLib || document.write(
   '<script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"><\/script>');</script>
 <script src="vendor/fflate.min.js"></script>
+<script src="savedialog.js"></script>
+<script src="flagwindow.js"></script>
 <script>window.fflate || document.write(
   '<script src="https://unpkg.com/fflate@0.8.2/umd/index.js"><\/script>');</script>
 <style>
@@ -67,6 +69,8 @@
   .btn.on { background:var(--carmine); border-color:var(--carmine); color:#fff; }
   .btn.primary { background:var(--carmine); border-color:var(--carmine); color:#fff; }
   .btn.primary:hover { background:var(--carmine-dk); color:#fff; }
+  .flagatt { display:flex; gap:8px; align-items:center; font-size:13px; margin-top:6px; }
+  .flagatt[hidden] { display:none; }
   #apprmodal .apprsum { font-size:13px; line-height:1.5; color:var(--ink); }
   #apprmodal .apprkey { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12.5px; }
   #apprmodal .apprbad { color:var(--carmine); }
@@ -974,6 +978,8 @@ curves and see their header, checks and text, with a printout PDF beside them">L
           <!-- Hiding the preview left no way to tell WHAT was attached, so
                reports were being sent on trust. State it in one line. -->
           <div class="sethint" id="flagwhat">&nbsp;</div>
+          <label class="flagatt" id="flagattrow" hidden><input type="checkbox" id="flagattach" checked>
+            <span id="flagattname"></span></label>
         </div>
         <!-- The snapshot still goes with the report; it just isn't shown.
              Reviewing it here was never the point, and the preview pushed the
@@ -3318,9 +3324,12 @@ $("wspdfin").addEventListener("change", async () => {
 $("wssavebtn").addEventListener("click", async () => {
   const entry = current && current.entry;
   if (!entry || !entry.ws) return;
+  const target = await F2CSave.ask({ tool: "las", title: "Save the LAS",
+    name: F2CSave.stem(entry.ws.payload.file || entry.name) + ".las", folder: folderFor(entry) });
+  if (!target) return;
   try {
-    const out = await postJson("/api/wellsight-save", { id: entry.ws.id,
-      folder: folderFor(entry), destFolder: settings.destFolder });
+    const out = await postJson("/api/wellsight-save", { id: entry.ws.id, name: target.name,
+      folder: target.folder || folderFor(entry), destFolder: target.folder || settings.destFolder });
     wsMsg(`Saved ${out.written.join(", ")} to ${out.folder}`);
   } catch (e) { wsMsg("Save: " + e.message, true); }
 });
@@ -3335,9 +3344,12 @@ $("wspicbtn").addEventListener("click", async () => {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   const t = new Date(), two = n => String(n).padStart(2, "0");
   const stamp = `${t.getFullYear()}${two(t.getMonth() + 1)}${two(t.getDate())}-${two(t.getHours())}${two(t.getMinutes())}${two(t.getSeconds())}`;
-  const name = `${String(entry.ws.payload.file || "log").replace(/\.[^.]+$/, "")}.picture-${stamp}.png`;
+  const target = await F2CSave.ask({ tool: "las", title: "Save the picture",
+    name: `${F2CSave.stem(entry.ws.payload.file || entry.name)}-${stamp}.png`, folder: folderFor(entry) });
+  if (!target) return;
+  const name = target.name;
   try {
-    await emit(entry, name, bytes, true);
+    await emit(entry, name, bytes, true, target);
     wsMsg(`Saved ${name}`);
   } catch (e) { wsMsg("Save picture: " + e.message, true); }
 });
@@ -3352,9 +3364,13 @@ async function wsReread(e) {
 }
 $("wssaveall").addEventListener("click", async () => {
   const list = wsEntries(), bad = [];
+  if (!list.length) return;
+  const target = await F2CSave.ask({ tool: "las", title: "Save the LAS of every log", many: true, folder: settings.destFolder || "" });
+  if (!target) return;
   let ok = 0;
   for (let i = 0; i < list.length; i++) {
-    const e = list[i], body = () => ({ id: e.ws.id, folder: folderFor(e), destFolder: settings.destFolder });
+    const e = list[i], body = () => ({ id: e.ws.id, folder: target.folder || folderFor(e),
+                                       destFolder: target.folder || settings.destFolder });
     wsMsg(`Saving the LAS of ${i + 1} of ${list.length}…`);
     try {
       try { await postJson("/api/wellsight-save", body()); }
@@ -5402,7 +5418,7 @@ function escHtml(v) {
   $("mapsdone").addEventListener("click", shut);
   back.addEventListener("click", e => { if (e.target === back) shut(); });
 
-  $("mapsexport").addEventListener("click", () => {
+  $("mapsexport").addEventListener("click", async () => {
     // All three stores, in the shape they are kept in, so the file imports
     // back. Versioned because the day one of these changes shape, an old
     // backup must fail loudly rather than load half of itself.
@@ -5414,9 +5430,12 @@ function escHtml(v) {
       boxFix: boxFix,
       fvEdits: Object.fromEntries(fvEdits),
     };
-    saveBlob("frac2csv-corrections.json",
-             new Blob([JSON.stringify(bundle, null, 1)],
-                      { type: "application/json" }), null);
+    const target = await F2CSave.ask({ tool: "corrections", title: "Save your corrections",
+                                       name: "frac2csv-corrections.json", folder: settings.destFolder || "" });
+    if (!target) return;
+    try {
+      await F2CSave.write({ folder: target.folder, name: target.name, text: JSON.stringify(bundle, null, 1), mime: "application/json" });
+    } catch (err) { alert("Not saved: " + err.message); }
   });
   $("mapsimport").addEventListener("click", () => $("mapsfile").click());
   $("mapsfile").addEventListener("change", ev => {
@@ -10942,8 +10961,38 @@ async function openFlag() {
   if (seq !== flagSeq) return;
   if (shot) setFlagShot(shot, "screen");
   else setFlagShot(flagSnapshot(), "chart");
+  $("flagattrow").hidden = true;
   $("flagback").hidden = false;
   $("flagdesc").focus();
+  flagAttachRow();
+}
+// The file the flag is about, to attach: a report or printout PDF dropped here,
+// a WellSight log, or a file a drive list named (the desktop app reads it).
+// It is kept privately (flagwindow.js, frac2csv-flags), never on the tracker.
+let flagFile = null;
+async function flagFileOf(e) {
+  if (!e) return null;
+  if (e._pdfFile) return e._pdfFile;
+  if (e._wsFile) return e._wsFile;
+  if (e._pdfUrl && isLocal()) {
+    try {
+      const r = await fetch(e._pdfUrl);
+      if (r.ok) return new File([await r.blob()], baseName(e._srcPath || e.name || "report.pdf"), { type: "application/pdf" });
+    } catch (err) { /* sent without it */ }
+  }
+  return null;
+}
+async function flagAttachRow() {
+  flagFile = await flagFileOf(current && current.entry);
+  const row = $("flagattrow"), box = $("flagattach");
+  row.hidden = !flagFile;
+  if (!flagFile) return;
+  const big = flagFile.size > F2CFlag.MAX_FILE;
+  box.checked = !big;
+  box.disabled = big;
+  $("flagattname").textContent = big
+    ? `${flagFile.name} is ${F2CFlag.size(flagFile.size)}: too large to attach (up to 4 MB).`
+    : `Attach ${flagFile.name} (${F2CFlag.size(flagFile.size)}). It is kept privately, not on the public tracker.`;
 }
 $("flagbtn").addEventListener("click", openFlag);
 $("isobtn").addEventListener("click", () => setIso(!gState.isolate));
@@ -11089,6 +11138,16 @@ $("flagsend").addEventListener("click", async () => {
   const desc = $("flagdesc").value.trim();
   if (!desc) { $("flagstatus").textContent = "Please describe the problem."; return; }
   $("flagsend").disabled = true;
+  let attached = null;
+  if (flagFile && $("flagattach").checked && !$("flagattach").disabled) {
+    $("flagstatus").textContent = "Attaching " + flagFile.name + "…";
+    try { attached = F2CFlag.attachedLine(await F2CFlag.upload(flagFile, flagFile.name)); }
+    catch (err) {
+      $("flagstatus").textContent = "The file could not be attached: " + err.message + ". Untick it to send without it.";
+      $("flagsend").disabled = false;
+      return;
+    }
+  }
   $("flagstatus").textContent = "Sending…";
   // GitHub goes down, and when it does this is what the client sees. Retry a
   // 5xx or a dropped connection a couple of times before giving up: those are
@@ -11104,6 +11163,7 @@ $("flagsend").addEventListener("click", async () => {
         body: flagBody({ description: desc,
                                reporter: FLAG_REPORTER,
                                diagnostics: { ...flagDiagnostics(),
+                                              ...(attached ? { attached_file: attached } : {}),
                                               shot: flagShotKind },
                                screenshot: flagShot }) });
       const out = await r.json().catch(() => ({}));
@@ -11633,8 +11693,8 @@ async function fvRefresh() {
   fvPaint();
 }
 function fvPaint(msg, bad) {
-  // shown in the desktop app once FracView takes linked apps (or this app is linked)
-  const local = isLocal() && !!(fvState.linked || fvState.available);
+  // on every tool of the desktop app; the Approve window says when FracView is not ready
+  const local = isLocal();
   $("fvrow").hidden = !local;
   $("approvebtn").hidden = !local;
   $("fvlinkrow").hidden = !!fvState.linked;
@@ -11823,7 +11883,9 @@ function openApprove() {
       `<br>Approving replaces this well's earlier frac approval in FracView; the earlier one stays in its history.`;
   }
   if (!fvState.linked)
-    $("apprmsg").innerHTML = `This app is not linked to FracView yet. <a href="#" id="apprtoset">Link it in Settings</a>.`;
+    $("apprmsg").innerHTML = fvState.available === false
+      ? `FracView is not taking approvals yet, or cannot be reached from this computer. Once it is, link this app in <a href="#" id="apprtoset">Settings</a>.`
+      : `This app is not linked to FracView yet. <a href="#" id="apprtoset">Link it in Settings</a>.`;
   apprKeyShow();
   $("apprback").hidden = false;
   const go = $("apprtoset");
@@ -11891,14 +11953,15 @@ function folderFor(entry) {
   if (entry && entry._srcPath) return dirName(entry._srcPath);
   return settings.destFolder || "";
 }
-// one file out: desktop writes to disk, web downloads
-async function emit(entry, name, content, binary) {
+// one file out: desktop writes to disk, web downloads. target: what the Save
+// window gave ({folder}: an empty folder keeps the file's own place)
+async function emit(entry, name, content, binary, target) {
   if (isLocal()) {
+    const folder = (target && target.folder) || folderFor(entry);
+    const dest = (target && target.folder) || settings.destFolder;
     const body = binary
-      ? { folder: folderFor(entry), name, b64: b64enc(content),
-          destFolder: settings.destFolder }
-      : { folder: folderFor(entry), name, text: content,
-          destFolder: settings.destFolder };
+      ? { folder, name, b64: b64enc(content), destFolder: dest }
+      : { folder, name, text: content, destFolder: dest };
     const r = await fetch("/api/save", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body) });
@@ -11959,28 +12022,32 @@ function askExportOptions(entry) {
 }
 // Per-second curve exports carry a -seconds suffix, so a chart download is
 // never confused with the stage-table one sitting beside it in the folder.
-const secondsBase = (entry, well) => well.base + exportSuffix(entry) + "-seconds";
+// a file's seconds export is named after the file itself (report.pdf -> report.csv);
+// the Save window lets it be named otherwise
+const secondsBase = (entry, well) => well.base + exportSuffix(entry);
 
 // the seconds file(s) for one well, honoring the format setting
-async function emitSeconds(entry, well) {
+async function emitSeconds(entry, well, target) {
   const out = [];
+  const base = (target && target.name) || secondsBase(entry, well);
   if (settings.format !== "xlsx")
-    out.push(await emit(entry, secondsBase(entry, well) + ".csv", wellCSV(well.stages, entry.name), false));
+    out.push(await emit(entry, base + ".csv", wellCSV(well.stages, entry.name), false, target));
   if (settings.format !== "csv")
-    out.push(await emit(entry, secondsBase(entry, well) + ".xlsx",
-                        wellXLSX(well.stages, settings.xlsxTabs), true));
+    out.push(await emit(entry, base + ".xlsx",
+                        wellXLSX(well.stages, settings.xlsxTabs), true, target));
   return out;
 }
+const secondsExts = () => settings.format === "csv" ? [".csv"] : settings.format === "xlsx" ? [".xlsx"] : [".csv", ".xlsx"];
 // the summary table CSV(s) for one entry (BJ Totals etc.)
-async function emitSummary(entry) {
+async function emitSummary(entry, target) {
   const out = [];
-  const base = srcBase(entry.name) + exportSuffix(entry);
+  const base = (target && target.name) || srcBase(entry.name) + exportSuffix(entry);
   const used = new Set();
   for (const t of (entry._tables || [])) {
     // every table used to be written as "<base>-summary.csv"; in a zip keyed
     // by filename that means the last one wins and the rest never leave
     const nm = tableCsvName(base, t.title, used.size, used);
-    out.push(await emit(entry, nm, tableCSV(t, entry), false));
+    out.push(await emit(entry, nm, tableCSV(t, entry), false, target));
   }
   return out;
 }
@@ -12000,14 +12067,21 @@ async function exportSecondsOne() {
   const e = current && current.entry;
   if (!e || !e.well) return;
   if (!(await askExportOptions(e))) return;
-  const files = await emitSeconds(e, e.well);
+  const target = await F2CSave.ask({ tool: "seconds", title: "Save the seconds", name: secondsBase(e, e.well),
+                                     exts: secondsExts(), folder: isLocal() ? folderFor(e) : "" });
+  if (!target) return;
+  const files = await emitSeconds(e, e.well, target);
   exportDone(files);
 }
 async function exportSummaryOne() {
   const e = current && current.entry;
   if (!e || !(e._tables && e._tables.length)) return;
   if (!(await askExportOptions(e))) return;
-  const files = await emitSummary(e);
+  const target = await F2CSave.ask({ tool: "summary", title: "Save the summary tables", name: srcBase(e.name) + exportSuffix(e),
+                                     folder: isLocal() ? folderFor(e) : "",
+                                     note: "Each table is saved as this name, a dash and the table's name (.csv)." });
+  if (!target) return;
+  const files = await emitSummary(e, target);
   exportDone(files);
 }
 // A batch save is long — a 40-stage well is a 15 MB CSV and its XLSX takes
@@ -12048,23 +12122,31 @@ async function exportBatch(list, kinds, verb) {
                         + (failed.length > 3 ? " …" : "");
   return written;
 }
-const secondsKinds = () => {
+const secondsKinds = target => {
   const kinds = [];
   if (settings.format !== "xlsx")
     kinds.push({ label: "CSV", run: async e =>
-      [await emit(e, secondsBase(e, e.well) + ".csv", wellCSV(e.well.stages, e.name), false)] });
+      [await emit(e, secondsBase(e, e.well) + ".csv", wellCSV(e.well.stages, e.name), false, target)] });
   if (settings.format !== "csv")
     kinds.push({ label: "XLSX", run: async e =>
-      [await emit(e, secondsBase(e, e.well) + ".xlsx", wellXLSX(e.well.stages, settings.xlsxTabs), true)] });
+      [await emit(e, secondsBase(e, e.well) + ".xlsx", wellXLSX(e.well.stages, settings.xlsxTabs), true, target)] });
   return kinds;
 };
+// Save all: on the desktop, the folder (empty: each beside its own file); in a
+// browser, the name of the zip the files come in
+async function askAll(tool, title, zipName) {
+  return F2CSave.ask(isLocal() ? { tool, title, many: true, folder: settings.destFolder || "" }
+                               : { tool, title, name: zipName, note: "The files come in one zip, saved to your browser's downloads." });
+}
 
 async function exportSecondsAll() {
   const list = entriesInScope().filter(e => e.well);
   if (!list.length) return;
   if (!(await askExportOptions(list[0]))) return;
+  const target = await askAll("seconds", "Save the seconds of every file", "carmines-seconds.zip");
+  if (!target) return;
   if (isLocal()) {
-    await exportBatch(list, secondsKinds(), "Saving seconds");
+    await exportBatch(list, secondsKinds(target), "Saving seconds");
   } else {
     const pairs = [];
     for (const e of list) {
@@ -12073,21 +12155,25 @@ async function exportSecondsAll() {
       if (settings.format !== "csv")
         pairs.push({ name: secondsBase(e, e.well) + ".xlsx", bin: wellXLSX(e.well.stages, settings.xlsxTabs, e.name) });
     }
-    await emitZip(pairs, "carmines-seconds.zip"); exportDone([`${pairs.length} file(s) (zip)`]);
+    const zipName = /\.zip$/i.test(target.name) ? target.name : (target.name || "carmines-seconds") + ".zip";
+    await emitZip(pairs, zipName); exportDone([`${pairs.length} file(s) (zip)`]);
   }
 }
 async function exportSummaryAll() {
   const list = entriesInScope().filter(e => e._tables && e._tables.length);
   if (!list.length) return;
   if (!(await askExportOptions(list[0]))) return;
+  const target = await askAll("summary", "Save the summary tables of every file", "carmines-summary.zip");
+  if (!target) return;
   if (isLocal()) {
-    await exportBatch(list, [{ label: "tables", run: e => emitSummary(e) }], "Saving tables");
+    await exportBatch(list, [{ label: "tables", run: e => emitSummary(e, { folder: target.folder }) }], "Saving tables");
   } else {
     const pairs = [];
     for (const e of list)
       for (const t of e._tables)
         pairs.push({ name: srcBase(e.name) + exportSuffix(e) + "-summary.csv", text: tableCSV(t, e) });
-    await emitZip(pairs, "carmines-summary.zip"); exportDone([`${pairs.length} file(s) (zip)`]);
+    const zipName = /\.zip$/i.test(target.name) ? target.name : (target.name || "carmines-summary") + ".zip";
+    await emitZip(pairs, zipName); exportDone([`${pairs.length} file(s) (zip)`]);
   }
 }
 

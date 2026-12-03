@@ -100,6 +100,9 @@
        system-ui,sans-serif; font-weight:600; color:var(--mut); font-size:11.5px; z-index:1; }
   td.note { text-align:left; color:var(--mut); }
   tr:hover td, tr.hi td { background:rgba(163,22,49,.06); }
+  #rows tr { cursor:pointer; }
+  #rows tr.pin td { background:rgba(163,22,49,.16); }
+  #rows tr.pin td:first-child { box-shadow:inset 3px 0 0 var(--carmine, #a31631); }
   td.d.off { color:var(--warn); }
   .empty { margin:auto; max-width:520px; text-align:center; color:var(--mut); padding:40px 20px; }
   .empty h2 { color:var(--ink); font-size:18px; margin-bottom:8px; }
@@ -129,6 +132,10 @@
         <button type="button" class="btn" id="saveeach" disabled
                 title="A CSV for each checked well">Save each</button>
       </div>
+      <div class="row">
+        <button type="button" class="btn" id="flagbtn" hidden
+                title="Report a problem with the selected file: your description, the reading's details and a picture of the views">⚑ Flag Error</button>
+      </div>
     </div>
   </aside>
   <main class="main">
@@ -139,6 +146,7 @@
       </div>
       <button type="button" class="btn" id="aprbtn" hidden
               title="Send this well's survey to FracView, filed under its UWI">✓ Approve…</button>
+      <span class="sub" id="savemsg" aria-live="polite"></span>
       <button type="button" class="btn primary" id="savecur">⬇ Save CSV</button>
     </div>
     <div class="apr" id="apr" hidden>
@@ -191,12 +199,15 @@
     </div>
   </main>
 </div>
+<script src="savedialog.js"></script>
+<script src="flagwindow.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 const wells = [];          // {key, file, res | null, err | null, checked}
 let sel = -1;
 let local = true;
+let pinned = -1;          // the station row clicked: it stays picked out, and marked on both views
 
 // ---------- pure helpers (lifted by tests/test_tool_windows.js) ----------
 // Round numbers for an axis: about n steps of 1, 2 or 5 x 10^k from lo to hi.
@@ -249,7 +260,7 @@ function b64(buf) {
   return btoa(s);
 }
 async function readOne(file) {
-  const w = { key: file.name + ":" + file.size + ":" + (file.lastModified || 0), file: file.name,
+  const w = { _f: file, key: file.name + ":" + file.size + ":" + (file.lastModified || 0), file: file.name,
               res: null, err: null, checked: true, busy: true };
   const have = wells.findIndex(x => x.key === w.key);
   if (have >= 0) { pick(have); return; }
@@ -361,6 +372,7 @@ function pick(i) {
   const hasRep = r.stations.some(s => s.rep && s.rep.ns !== undefined && s.rep.ew !== undefined);
   $("lg_rep").hidden = !hasRep;
   $("lg_rep2").hidden = !r.stations.some(s => s.rep && s.rep.tvd !== undefined);
+  pinned = -1;
   drawAll(-1);
   const tb = $("rows");
   tb.innerHTML = "";
@@ -374,9 +386,21 @@ function pick(i) {
       `<td>${fmt(s.ns, 2)}</td><td>${fmt(s.ew, 2)}</td><td>${fmt(s.dls, 2)}</td><td>${fmt(s.vs, 2)}</td>` +
       `<td class="note">${esc(s.note || "")}</td>`;
     tr.addEventListener("mouseenter", () => drawAll(k));
-    tr.addEventListener("mouseleave", () => drawAll(-1));
+    tr.addEventListener("mouseleave", () => drawAll(pinned));
+    tr.addEventListener("click", () => pin(k));
     tb.append(tr);
   });
+}
+// click a row (or a station on either view) to keep it picked out; click it again to let it go
+function pin(k) {
+  pinned = pinned === k ? -1 : k;
+  const rows = $("rows").children;
+  for (const r of rows) r.classList.remove("pin");
+  if (pinned >= 0 && rows[pinned]) {
+    rows[pinned].classList.add("pin");
+    rows[pinned].scrollIntoView({ block: "nearest" });
+  }
+  drawAll(pinned);
 }
 function esc(s) {
   return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -478,39 +502,59 @@ for (const id of ["plan", "section"]) {
     const vb = svg.viewBox.baseVal;
     const px = (e.clientX - b.left) * vb.width / b.width, py = (e.clientY - b.top) * vb.height / b.height;
     const k = nearestStation(w.res.stations, svg._inv.x(px), svg._inv.y(py), svg._inv.fx, svg._inv.fy);
+    svg._k = k;
     drawAll(k);
     const rows = $("rows").children;
     for (const r of rows) r.classList.remove("hi");
     if (rows[k]) rows[k].classList.add("hi");
   });
   svg.addEventListener("mouseleave", () => {
-    drawAll(-1);
+    drawAll(pinned);
     for (const r of $("rows").children) r.classList.remove("hi");
   });
+  svg.addEventListener("click", () => { if (svg._k != null && svg._k >= 0) pin(svg._k); });
 }
-window.addEventListener("resize", () => drawAll(-1));
+window.addEventListener("resize", () => drawAll(pinned));
 
 // ---------- saving ----------
-function save(name, text) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
-  a.download = name;
-  document.body.append(a);
-  a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+const TOOL = "survey";
+// The Save window (savedialog.js): the name, the report's own name by default,
+// and the folder. A report dropped here has no folder of its own: an empty
+// folder means Downloads.
+const DL = "Downloads";
+function saved(text, bad) {
+  const m = $("savemsg");
+  if (m) { m.textContent = text; m.style.color = bad ? "var(--carmine, #b42318)" : ""; }
 }
+async function saveAs(title, name, text) {
+  const target = await F2CSave.ask({ tool: TOOL, title, name, placeholder: DL });
+  if (!target) return;
+  try { saved("Saved " + await F2CSave.write({ folder: target.folder, name: target.name, text })); }
+  catch (e) { saved("Not saved: " + e.message, true); }
+}
+
 $("savecur").addEventListener("click", () => {
   const w = wells[sel];
-  if (w && w.res) save(csvName(w.res.uwi, w.file, "_survey"), w.res.csv);
+  if (w && w.res) saveAs("Save the survey", F2CSave.stem(w.file) + ".csv", w.res.csv);
 });
 $("saveone").addEventListener("click", () => {
   const list = checked();
   if (!list.length) return;
-  save(list.length === 1 ? csvName(list[0].res.uwi, list[0].file, "_survey") :
-       `surveys_${list.length}_wells.csv`, joinCsv(list.map(w => w.res.csv)));
+  saveAs("Save the checked surveys as one CSV", list.length === 1 ? F2CSave.stem(list[0].file) + ".csv" :
+         `surveys_${list.length}_wells.csv`, joinCsv(list.map(w => w.res.csv)));
 });
-$("saveeach").addEventListener("click", () => {
-  checked().forEach((w, i) => setTimeout(() => save(csvName(w.res.uwi, w.file, "_survey"), w.res.csv), i * 250));
+$("saveeach").addEventListener("click", async () => {
+  const list = checked();
+  if (!list.length) return;
+  const target = await F2CSave.ask({ tool: TOOL, title: "Save each checked survey", many: true, placeholder: DL,
+                                     note: "Each survey is saved as its report's name (.csv)." });
+  if (!target) return;
+  let n = 0;
+  for (const w of list) {
+    try { await F2CSave.write({ folder: target.folder, name: F2CSave.stem(w.file) + ".csv", text: w.res.csv }); n++; }
+    catch (e) { saved(`Not saved: ${w.file}: ${e.message}`, true); return; }
+  }
+  saved(`Saved ${n} survey${n === 1 ? "" : "s"}` + (target.folder ? " to " + target.folder : ""));
 });
 
 // ---------- opening files ----------
@@ -591,6 +635,18 @@ $("apruwi").addEventListener("input", aprCheck);
 $("aprgo").addEventListener("click", aprGo);
 $("aprcancel").addEventListener("click", () => { $("apr").hidden = true; });
 
+// ---------- Flag Error (flagwindow.js): the selected file, sent as the Lab sends its flags ----------
+function flagDetails() {
+  const w = wells[sel] || {}, r = w.res || {};
+  return { version: window._f2cVersion || "", provider: "Directional Survey", file: w.file || "(no file picked)",
+           uwi: r.uwi || "", well: r.well || "", source: r.source || "", stations: (r.stations || []).length,
+           md_range: r.md_range ? r.md_range.map(v => (+v).toFixed(1)).join(" to ") : "",
+           closure_azimuth: r.closure_azimuth != null ? (+r.closure_azimuth).toFixed(1) : "", tie: r.tie || "",
+           station: pinned >= 0 && r.stations && r.stations[pinned] ? "MD " + (+r.stations[pinned].md).toFixed(2) : "",
+           error: w.err || "", notes: (r.warnings || []).join("\n") };
+}
+$("flagbtn").addEventListener("click", () => F2CFlag.open({ details: flagDetails, file: () => ((wells[sel] || {})._f || null), picture: () => { const w = wells[sel]; return w && w.res ? F2CFlag.svgPicture([$("plan"), $("section")], (w.res.uwi || "") + "  " + (w.file || "")) : null; } }));
+
 // files dropped on the menu's card come from the Lab window
 window.addEventListener("message", e => {
   if (e.origin !== location.origin || !e.data || e.data.type !== "tool-files") return;
@@ -598,9 +654,9 @@ window.addEventListener("message", e => {
 });
 fetch("/api/local-info").then(r => r.ok ? r.json() : null).then(j => {
   local = !!(j && j.local);
-  $("aprbtn").hidden = true;
-  // Approve shows once FracView takes linked apps (or this app is linked)
-  if (local) fetch("/api/fracview").then(r => r.json()).then(s => { $("aprbtn").hidden = !(s.linked || s.available); }).catch(() => {});
+  window._f2cVersion = (j && j.version) || "";
+  $("flagbtn").hidden = !local;
+  $("aprbtn").hidden = !local;           // on every tool of the desktop app
   $("weboff").hidden = local;
 }).catch(() => { local = false; $("weboff").hidden = false; });
 if (window.opener) {

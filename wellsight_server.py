@@ -270,6 +270,11 @@ def save(req, export_folder):
     if not las:
         return 422, {"error": "this log has no curves in its curve track to write"}
     files = dict([las])
+    if req.get("name"):
+        # the name the Save window was given (a .las kept on the end)
+        own = os.path.basename(str(req["name"])).strip()
+        if own:
+            files = {own if own.lower().endswith(".las") else own + ".las": las[1]}
     for name, data in files.items():
         dest = os.path.join(folder, os.path.basename(name))
         with open(dest, "wb") as f:

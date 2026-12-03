@@ -813,6 +813,16 @@ class Handler(BaseHTTPRequestHandler):
                                     "raster": pipeline.raster_available()})
         if p == "/api/fracview":
             return self._json(200, fvl.Link(data_dir("fracview")).status())
+        if p == "/api/save-check":
+            # the Save window: is a file of that name already in that folder,
+            # and can the folder be written to (nothing is read or written)
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            folder = (q.get("folder") or [""])[0]
+            name = os.path.basename((q.get("name") or [""])[0])
+            ok = bool(folder) and os.path.isdir(folder)
+            return self._json(200, {"exists": ok and bool(name) and os.path.exists(os.path.join(folder, name)),
+                                    "writable": ok and dir_writable(folder)})
         if p == "/api/fracview-uwi":            # a UWI as typed -> the key FracView files it under
             from urllib.parse import urlparse, parse_qs
             text = (parse_qs(urlparse(self.path).query).get("text") or [""])[0]

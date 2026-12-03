@@ -115,6 +115,12 @@
       <div class="row">
         <button type="button" class="btn" id="savesamples" disabled
                 title="The checked reports' sample descriptions in one CSV">Save samples CSV</button>
+        <button type="button" class="btn" id="saveeach" disabled
+                title="A CSV for each checked report">Save each</button>
+      </div>
+      <div class="row">
+        <button type="button" class="btn" id="flagbtn" hidden
+                title="Report a problem with the selected file: your description, the reading's details">⚑ Flag Error</button>
       </div>
     </div>
   </aside>
@@ -126,6 +132,7 @@
       </div>
       <button type="button" class="btn" id="aprbtn" hidden
               title="Send this well's sample descriptions and tops to FracView, filed under its UWI">✓ Approve…</button>
+      <span class="sub" id="savemsg" aria-live="polite"></span>
       <button type="button" class="btn primary" id="savecur">⬇ Samples CSV</button>
     </div>
     <div class="apr" id="apr" hidden>
@@ -164,6 +171,8 @@
     </div>
   </main>
 </div>
+<script src="savedialog.js"></script>
+<script src="flagwindow.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -195,7 +204,7 @@ function b64(buf) {
   return btoa(s);
 }
 async function readOne(file) {
-  const r0 = { key: file.name + ":" + file.size + ":" + (file.lastModified || 0), file: file.name,
+  const r0 = { _f: file, key: file.name + ":" + file.size + ":" + (file.lastModified || 0), file: file.name,
                res: null, err: null, checked: true, busy: true };
   const have = reports.findIndex(x => x.key === r0.key);
   if (have >= 0) { pick(have); return; }
@@ -253,7 +262,7 @@ function updateFoot() {
   const n = checked().length, ok = reports.filter(w => w.res).length;
   $("count").textContent = reports.length ? `${n} of ${ok} checked` + (reports.length > ok ?
     ` · ${reports.length - ok} not read` : "") : "";
-  $("savesamples").disabled = !n;
+  $("savesamples").disabled = $("saveeach").disabled = !n;
   $("all").checked = ok > 0 && n === ok;
 }
 $("all").addEventListener("change", () => {
@@ -301,22 +310,44 @@ function pick(i) {
   $("savecur").disabled = !r.samples.length;
 }
 
-function save(name, text) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
-  a.download = name;
-  document.body.append(a);
-  a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+const TOOL = "geology";
+// The Save window (savedialog.js): the name, the report's own name by default,
+// and the folder. A report dropped here has no folder of its own: an empty
+// folder means Downloads.
+const DL = "Downloads";
+function saved(text, bad) {
+  const m = $("savemsg");
+  if (m) { m.textContent = text; m.style.color = bad ? "var(--carmine, #b42318)" : ""; }
 }
+async function saveAs(title, name, text) {
+  const target = await F2CSave.ask({ tool: TOOL, title, name, placeholder: DL });
+  if (!target) return;
+  try { saved("Saved " + await F2CSave.write({ folder: target.folder, name: target.name, text })); }
+  catch (e) { saved("Not saved: " + e.message, true); }
+}
+
 $("savecur").addEventListener("click", () => {
   const w = reports[sel];
-  if (w && w.res) save(csvName(w.res.uwi, w.file, "_samples"), w.res.samples_csv);
+  if (w && w.res) saveAs("Save the sample descriptions", F2CSave.stem(w.file) + ".csv", w.res.samples_csv);
+});
+$("saveeach").addEventListener("click", async () => {
+  const list = checked();
+  if (!list.length) return;
+  const target = await F2CSave.ask({ tool: TOOL, title: "Save each checked report", many: true, placeholder: DL,
+                                     note: "Each report's samples are saved as its report's name (.csv)." });
+  if (!target) return;
+  let n = 0;
+  for (const w of list) {
+    try { await F2CSave.write({ folder: target.folder, name: F2CSave.stem(w.file) + ".csv", text: w.res.samples_csv }); n++; }
+    catch (e) { saved(`Not saved: ${w.file}: ${e.message}`, true); return; }
+  }
+  saved(`Saved ${n} report${n === 1 ? "" : "s"}` + (target.folder ? " to " + target.folder : ""));
 });
 $("savesamples").addEventListener("click", () => {
   const l = checked();
-  if (l.length) save(l.length === 1 ? csvName(l[0].res.uwi, l[0].file, "_samples") : `samples_${l.length}_reports.csv`,
-                     joinCsv(l.map(w => w.res.samples_csv)));
+  if (l.length) saveAs("Save the checked reports' samples as one CSV",
+                       l.length === 1 ? F2CSave.stem(l[0].file) + ".csv" : `samples_${l.length}_reports.csv`,
+                       joinCsv(l.map(w => w.res.samples_csv)));
 });
 
 const drop = $("drop");
@@ -394,15 +425,25 @@ $("apruwi").addEventListener("input", aprCheck);
 $("aprgo").addEventListener("click", aprGo);
 $("aprcancel").addEventListener("click", () => { $("apr").hidden = true; });
 
+// ---------- Flag Error (flagwindow.js): the selected file, sent as the Lab sends its flags ----------
+function flagDetails() {
+  const w = reports[sel] || {}, r = w.res || {};
+  return { version: window._f2cVersion || "", provider: "Geology", file: w.file || "(no file picked)",
+           uwi: r.uwi || "", samples: (r.samples || []).length, tops: (r.tops || []).length,
+           pages: r.pages && r.pages.length ? r.pages[0] + " to " + r.pages[r.pages.length - 1] : "",
+           error: w.err || "", notes: (r.warnings || []).join("\n") };
+}
+$("flagbtn").addEventListener("click", () => F2CFlag.open({ details: flagDetails, file: () => ((reports[sel] || {})._f || null), picture: null }));
+
 window.addEventListener("message", e => {
   if (e.origin !== location.origin || !e.data || e.data.type !== "tool-files") return;
   readAll(e.data.files || []);
 });
 fetch("/api/local-info").then(r => r.ok ? r.json() : null).then(j => {
   local = !!(j && j.local);
-  $("aprbtn").hidden = true;
-  // Approve shows once FracView takes linked apps (or this app is linked)
-  if (local) fetch("/api/fracview").then(r => r.json()).then(s => { $("aprbtn").hidden = !(s.linked || s.available); }).catch(() => {});
+  window._f2cVersion = (j && j.version) || "";
+  $("flagbtn").hidden = !local;
+  $("aprbtn").hidden = !local;           // on every tool of the desktop app
   $("weboff").hidden = local;
 }).catch(() => { local = false; $("weboff").hidden = false; });
 if (window.opener) {
