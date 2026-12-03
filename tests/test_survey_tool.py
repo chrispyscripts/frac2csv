@@ -81,7 +81,7 @@ class Tables(unittest.TestCase):
               "100/01-02-003-04W5/00,0,0,0,0\n100/01-02-003-04W5/00,100,0,0,100\n" \
               "100/01-02-003-04W5/00,200,10,90,199.49\n"
         s = st.read(txt.encode(), "made-up.csv")
-        self.assertEqual(s["uwi"], "100/01-02-003-04W5/00")
+        self.assertEqual(s["uwi"], "100010200304W500")
         self.assertEqual(len(s["stations"]), 3)
         self.assertEqual(s["source"], "table")
         self.assertLess(s["check"]["tvd_max"], 0.01)
@@ -89,7 +89,7 @@ class Tables(unittest.TestCase):
     def test_whitespace_table_without_header_uwi_from_name(self):
         txt = "0 0 0\n150 0 0\n300 20 180\n450 40 180\n"
         s = st.read(txt.encode(), "100010200304W500_survey.txt")
-        self.assertEqual(s["uwi"], "100/01-02-003-04W5/00")
+        self.assertEqual(s["uwi"], "100010200304W500")
         self.assertEqual([p["md"] for p in s["stations"]], [0, 150, 300, 450])
         self.assertLess(s["stations"][-1]["ns"], 0)           # heading south
         self.assertIsNone(s["check"])                         # no TVD to check
@@ -106,7 +106,7 @@ class Tables(unittest.TestCase):
         lines = s["csv"].strip().split("\r\n")
         self.assertEqual(lines[0], "UWI,MD (m),Inc (deg),Azi (deg),TVD (m),N/S (m),E/W (m),"
                                    "DLS (deg/30 m),VS (m)")
-        self.assertEqual(lines[2].split(",")[:4], ["100/01-02-003-04W5/00", "100.00", "5.00", "45.00"])
+        self.assertEqual(lines[2].split(",")[:4], ["100010200304W500", "100.00", "5.00", "45.00"])
         both = st.to_csv([s, s])
         self.assertEqual(both.count("UWI,MD"), 1)
         self.assertEqual(len(both.strip().split("\r\n")), 5)
@@ -185,7 +185,7 @@ class ReportPdf(unittest.TestCase):
         rows = _made_up_path()
         s = st.read(_report_pdf(rows), "made-up-report.pdf")
         self.assertEqual(s["source"], "pdf")
-        self.assertEqual(s["uwi"], "100/06-07-008-09W4/00")
+        self.assertEqual(s["uwi"], "100060700809W400", "the UWI is its 16 characters")
         # every station, the plot's grid labels left out, the page with no
         # column names joined on
         self.assertEqual([round(p["md"], 2) for p in s["stations"]], [round(r[0], 2) for r in rows])
@@ -206,8 +206,17 @@ class ReportPdf(unittest.TestCase):
     def test_uwi_in_file_name_differs(self):
         rows = _made_up_path()
         s = st.read(_report_pdf(rows), "00001-100010100101W400_DIR_SURVEY.pdf")
-        self.assertEqual(s["uwi"], "100/06-07-008-09W4/00")
+        self.assertEqual(s["uwi"], "100010100101W400", "the file name's UWI, after its index, is the one used")
         self.assertTrue(any("file name" in w for w in s["warnings"]))
+
+    def test_uwi_after_the_index(self):
+        self.assertEqual(st.uwi_from_name("00012-100070801912W400_x_DIR_SURVEY.pdf"), "100070801912W400")
+        self.assertEqual(st.uwi_from_name("123_191030701209W200._00X000--LAT.pdf"), "191030701209W200")
+        self.assertEqual(st.uwi_from_name("1234 200B045C093P0700 survey.csv"), "200B045C093P0700")
+        self.assertIsNone(st.uwi_from_name("12-100070801912W400.pdf"), "an index is 3 to 5 digits")
+        self.assertIsNone(st.uwi_from_name("00012-100070801912W4000.pdf"), "17 characters is not a UWI")
+        self.assertIsNone(st.uwi_from_name("survey 100070801912W400.pdf"), "no index in front")
+        self.assertEqual(st.compact_uwi("100/7-8-19-12W4/2"), "100070801912W402")
 
     def test_no_table(self):
         import fitz
@@ -271,7 +280,7 @@ class Wellbores(unittest.TestCase):
         self.assertEqual([round(p["md"], 2) for p in s["stations"]], [round(r[0], 2) for r in rows])
         self.assertLess(s["check"]["tvd_max"], 0.01)
         self.assertTrue(any("2 wellbores" in w and "ST" in w for w in s["warnings"]))
-        self.assertEqual(s["uwi"], "102/06-07-008-09W4/00")      # the sidetrack's own
+        self.assertEqual(s["uwi"], "102060700809W400")      # the sidetrack's own, as 16 characters
 
 
     def test_one_wellbore_named_two_ways_is_one(self):

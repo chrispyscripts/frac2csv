@@ -55,6 +55,35 @@ def _uwi(m):
     return f"{a}/{int(lsd):02d}-{int(sec):02d}-{int(twp):03d}-{int(rge):02d}W{mer}/{int(ev or 0):02d}"
 
 
+# A file named "<index>-<UWI>…" (an index of 3 to 5 digits, then the well's
+# 16-character UWI: 00012-100070801912W400_DIR_SURVEY.pdf) says whose survey
+# it is, and that is the UWI used.
+_NAME_UWI = re.compile(r"^\s*\d{3,5}[-_ .]+([0-9A-Z]{16})(?![0-9A-Z])", re.I)
+_NTS_16 = re.compile(r"^2[0-9A-Z]{2}[A-D]\d{3}[A-L]\d{3}[A-P]\d{4}$")
+
+
+def uwi_from_name(name):
+    """the 16-character UWI after a file name's 3-5 digit index, or None"""
+    m = _NAME_UWI.match(os.path.basename(name or ""))
+    if not m:
+        return None
+    u = m.group(1).upper()
+    return u if (_UWI_16.fullmatch(u) or _NTS_16.match(u)) else None
+
+
+def compact_uwi(uwi):
+    """a UWI as its 16 characters, no separators: 100/07-08-019-12W4/02 ->
+    100070801912W402 (None stays None)"""
+    if not uwi:
+        return uwi
+    m = _UWI_DLS.fullmatch(uwi.strip())
+    if m:
+        a, lsd, sec, twp, rge, mer, ev = m.groups()
+        return f"{a}{int(lsd):02d}{int(sec):02d}{int(twp):03d}{int(rge):02d}W{mer}{int(ev or 0):02d}".upper()
+    s = re.sub(r"[^0-9A-Z]", "", uwi.upper())
+    return s if len(s) == 16 else uwi
+
+
 def find_uwi(text):
     """The well's Canadian DLS UWI in the text, as 100/01-02-003-04W5/00:
     one labelled UWI first, else the one the text gives most often (a
@@ -510,12 +539,12 @@ def read_pdf(data, name="survey.pdf"):
     if any(t["guessed"] for t in best):
         warnings.append("Some pages had no column names above the table: their columns were "
                         "taken as MD, inclination, azimuth, TVD.")
-    uwi = find_uwi(bore or "") or find_uwi(text)         # a sidetrack's label carries its own UWI
-    in_name = find_uwi(os.path.basename(name))
-    if uwi and in_name and uwi != in_name:
-        warnings.append(f"The report's UWI ({uwi}) is not the one in the file name ({in_name}): "
-                        "the report's is used.")
-    uwi = uwi or in_name
+    in_text = compact_uwi(find_uwi(bore or "") or find_uwi(text))   # a sidetrack's label carries its own UWI
+    in_name = uwi_from_name(name) or compact_uwi(find_uwi(os.path.basename(name)))
+    if in_text and in_name and in_text != in_name:
+        warnings.append(f"The report's UWI ({in_text}) is not the one in the file name ({in_name}): "
+                        "the file name's is used.")
+    uwi = in_name or in_text
     well = _first(r"^\s*Well(?:\s*Name)?\s*:\s*(.+)$", text)
     vs_az = _first(r"Vertical Section (?:at|Azimuth\s*:?)\s*([\d.]+)", text)
     final = re.search(r"\bfinal\b", text[:3000], re.I) is not None
@@ -575,7 +604,7 @@ def read_table(text, name="survey.csv"):
     if not stations:
         raise NotASurvey("No survey stations (MD, inclination, azimuth) found in the table.")
     stations.sort(key=lambda r: r["md"])
-    uwi = uwi or find_uwi(os.path.basename(name))
+    uwi = uwi_from_name(name) or compact_uwi(uwi) or compact_uwi(find_uwi(os.path.basename(name)))
     return _finish(stations, units, name, uwi, None, "table", [])
 
 
