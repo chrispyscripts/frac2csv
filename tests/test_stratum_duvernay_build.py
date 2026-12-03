@@ -308,5 +308,136 @@ class Build(unittest.TestCase):
         self.assertEqual(before, after)
 
 
+LAB_HEAD = ["UWI", "STAGE", "DATETIME", "ELAPSED", "TIMESTAMP", "LABEL", "Tr Press", "Slurry Rate", "WH Prop Conc", "BH Prop Conc"]
+LAB_UNITS = ["", "", "YYYY-mm-dd HH:MM:SS", "secs", "secs", "", "MPa", "m3/Min", "Kg/m3", "Kg/m3"]
+
+
+def seconds_csv(path, charts, uwi="100010100101W500", head=LAB_HEAD, units=LAB_UNITS):
+    """a treatment CSV: charts = [(label, "YYYY-mm-dd HH:MM:SS", seconds, f(t) -> the curve columns)];
+    f returns None for a second with no row at all"""
+    from datetime import datetime, timedelta
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(head)
+        w.writerow(units)
+        for i, (label, start, n, f) in enumerate(charts, 1):
+            t0 = datetime.strptime(start, "%Y-%m-%d %H:%M:%S")
+            for t in range(n):
+                vals = f(t)
+                if vals is None:
+                    continue
+                at = t0 + timedelta(seconds=t)
+                w.writerow([uwi, i, at.strftime("%Y-%m-%d %H:%M:%S"), "%.5f" % t, int(at.timestamp()), label] + list(vals))
+
+
+def tiny_ab_set(folder):
+    """a set of one Alberta well, stages 1 and 2 from its export, beside a Saskatchewan one"""
+    for sub in ("pads", "wells"):
+        os.makedirs(os.path.join(folder, sub))
+    json.dump({"v": 1, "set": "sk", "pads": [
+        {"id": "sk-999901", "name": "01-02-003-04W3", "wells": [{"wa": "SK999901", "uwi": "", "stages": 0}]},
+        {"id": "sk-ab0999901", "name": "16-36-001-01W5", "prov": "AB",
+         "wells": [{"wa": "SKAB0999901", "uwi": "100/01-01-001-01W5/00", "stages": 2, "prov": "AB"}]}]},
+        open(os.path.join(folder, "pads.json"), "w"))
+    json.dump({"v": 1, "set": "sk", "source": "test", "pads": []}, open(os.path.join(folder, "index.json"), "w"))
+    json.dump({"id": "sk-ab0999901", "wells": [{"well": {"wa": "SKAB0999901"}, "stages": [
+        {"n": 1, "label": "1", "top_m": 3700.0, "base_m": 3750.0}, {"n": 2, "label": "2", "top_m": 3640.0, "base_m": 3690.0}]}]},
+        open(os.path.join(folder, "pads", "sk-ab0999901.json"), "w"))
+    json.dump({"well": {"wa": "SKAB0999901"}, "pad": {"id": "sk-ab0999901"}, "stages": [], "units": {}},
+              open(os.path.join(folder, "wells", "SKAB0999901.json"), "w"))
+
+
+@unittest.skipUnless(HAS_PANDAS, "needs pandas")
+class Seconds(unittest.TestCase):
+    """the 1-second treatment CSVs, as stage charts"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.csv = os.path.join(self.tmp.name, "sec", "100010100101W500-0999901-test.csv")
+        seconds_csv(self.csv, [
+            # stage 1: pressure steps 50..59 every ten seconds, no sand reading for its first 100 s
+            ("1", "2019-05-01 08:00:00", 1000, lambda t: (50 + t % 10, 10.0, -999.25 if t < 100 else 200.0, 200.0)),
+            # stage 2 in two parts, the second label with a trailing space: 2A, then 2B with no rows for 200 s
+            ("2A ", "2019-05-02 09:30:00", 120, lambda t: (60.0, 12.0, 0.0, 0.0)),
+            ("2B", "2019-05-02 10:00:00", 1200, lambda t: None if 200 <= t < 400 else (65.0, 12.5, 150.0, 150.0)),
+            # no stage 9 in the export
+            ("9", "2019-05-09 07:00:00", 300, lambda t: (70.0, 9.0, 0.0, 0.0)),
+            # stage 1 charted a second time
+            ("1", "2019-05-01 12:00:00", 300, lambda t: (55.0, 8.0, 0.0, 0.0)),
+        ])
+        self.export = {"1": {"top_m": 3700.0, "base_m": 3750.0}, "2": {"top_m": 3640.0, "base_m": 3690.0}}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_charts_and_units(self):
+        got = D.read_seconds(self.csv)
+        self.assertEqual(got["uwi"], "100010100101W500")
+        self.assertEqual([c["label"] for c in got["charts"]], ["1", "2A", "2B", "9", "1"])
+        self.assertEqual(got["units"], {"press": "MPa", "rate": "m3/min", "wh_conc": "kg/m3", "bh_conc": "kg/m3"})
+        self.assertEqual(got["dropped"], [])
+        self.assertEqual((got["charts"][1]["date"], got["charts"][1]["start"]), ("2019-05-02", "09:30:00"))
+
+    def test_a_chart_is_thinned_to_bin_means(self):
+        s = D.chart_stage(D.read_seconds(self.csv)["charts"][0], self.export)
+        self.assertEqual(s["step_s"], 3)                                # 999 s in at most 360 bins
+        self.assertEqual(len(s["series"]["press"]), 334)
+        self.assertEqual(s["series"]["press"][0], 51.0)                 # (50 + 51 + 52) / 3
+        self.assertIsNone(s["series"]["wh_conc"][0])                    # -999.25: no reading
+        self.assertEqual(s["series"]["wh_conc"][33], 200.0)             # 99 s is none, 100 and 101 are 200
+        self.assertEqual(s["peaks"]["press"], 59.0)
+        self.assertEqual((s["top_m"], s["base_m"], s["stage"], s["placed"]), (3700.0, 3750.0, "1", False))
+        self.assertEqual(s["minutes"], round(999 / 60, 1))
+
+    def test_a_gap_stays_a_gap_and_parts_stand_at_their_stage(self):
+        charts = D.read_seconds(self.csv)["charts"]
+        b = D.chart_stage(charts[2], self.export)
+        self.assertEqual((b["label"], b["stage"], b["top_m"]), ("2B", "2", 3640.0))
+        k = 300 // b["step_s"]
+        self.assertIsNone(b["series"]["press"][k])                      # no rows from 200 to 400 s
+        self.assertEqual(b["series"]["press"][0], 65.0)
+        nine = D.chart_stage(charts[3], self.export)
+        self.assertEqual((nine["stage"], nine["top_m"], nine["placed"]), (None, None, True))
+
+    def test_other_headers_and_units(self):
+        path = os.path.join(self.tmp.name, "png", "100010100101W500__other.csv")
+        seconds_csv(path, [("1", "2019-05-01 08:00:00", 60, lambda t: (10000.0, 100.0, 50.0, 1.0))],
+                    head=LAB_HEAD[:5] + ["STAGENAME", "TreatmentPressure", "SurryRate", "WHPropConc", "DHPropConc"],
+                    units=["UNITS", "stage#", "YYYY-mm-dd HH:MM:SS", "secs", "secs", "stagename",
+                           "psi", "units_SurryRate", "units_WHPropConc", "lb/gal"])
+        got = D.read_seconds(path)
+        s = D.chart_stage(got["charts"][0], {})
+        self.assertAlmostEqual(s["peaks"]["press"], 68.948, places=3)   # 10,000 psi
+        self.assertEqual(s["peaks"]["wh_conc"], 50.0)                   # no unit given: the series' own
+        self.assertAlmostEqual(s["peaks"]["bh_conc"], 119.826, places=3)  # 1 lb/gal
+        self.assertNotIn("rate", s["series"])                           # 100 "m3/min" is no slurry rate
+        self.assertEqual(len(got["dropped"]), 1)
+
+    def test_charts_go_on_their_well_in_the_set(self):
+        out = os.path.join(self.tmp.name, "set")
+        tiny_ab_set(out)
+        seconds_csv(os.path.join(self.tmp.name, "sec", "100090100101W500-nowell.csv"),
+                    [("1", "2019-05-01 08:00:00", 60, lambda t: (50.0, 10.0, 0.0, 0.0))], uwi="100090100101W500")
+        for _ in range(2):                                              # a second run replaces, never adds
+            rep = D.Counter()
+            done = D.add_curves(out, os.path.join(self.tmp.name, "sec"), rep)
+        self.assertEqual(done, {"SKAB0999901": 5})
+        self.assertEqual(rep["curve files with no well in the set (left out)"], 1)
+        wf = json.load(open(os.path.join(out, "wells", "SKAB0999901.json")))
+        self.assertEqual([s["label"] for s in wf["stages"]], ["1", "1 (2)", "2A", "2B", "9"])
+        self.assertEqual(wf["well"]["charts"], 5)
+        self.assertEqual(wf["file"], "100010100101W500-0999901-test.csv")
+        self.assertEqual(wf["units"]["press"], "MPa")
+        pad = json.load(open(os.path.join(out, "pads", "sk-ab0999901.json")))
+        self.assertEqual(pad["wells"][0]["well"]["charts"], 5)
+        self.assertEqual(len(pad["wells"][0]["stages"]), 2)             # the export's stages kept as they were
+        rows = {w["wa"]: w for p in json.load(open(os.path.join(out, "pads.json")))["pads"] for w in p["wells"]}
+        self.assertEqual(rows["SKAB0999901"]["charts"], 5)
+        self.assertNotIn("charts", rows["SK999901"])
+        src = json.load(open(os.path.join(out, "index.json")))["source"]
+        self.assertEqual(src.count("treatment curves for 1 Duvernay wells"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

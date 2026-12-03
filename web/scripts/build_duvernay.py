@@ -18,6 +18,14 @@ Reads
            well's other files do not have.
   SUMMARY  (optional) a stage summary CSV: UWI, StageNum, TopD, BotD, AvgRate,
            AvgP, MaxRate, MaxP, F_ISIP, F_BHISIP (second row: units)
+  SECONDS  (optional) a folder of 1-second treatment CSVs, one per well, named
+           <16-character UWI>...csv, in the Lab's -seconds.csv layout (UWI,
+           STAGE, DATETIME, ELAPSED, TIMESTAMP, LABEL, Tr Press, Slurry Rate,
+           WH Prop Conc, BH Prop Conc; second row the units). Each STAGE is a
+           chart; its curves go into its well's file as well_json.py writes a
+           BC well's, thinned to POINTS values, and the chart stands at the
+           export's stage of its label's number. --curves-only adds them to
+           the set already at OUT without building it again.
   SET      the set they join (default ~/dev/fracview-sk), copied, never changed
 
 Writes OUT: SET's files, the Duvernay wells' pads and wells added, and its
@@ -39,8 +47,9 @@ as a Saskatchewan one; a second well under one licence gets -2), named by its
 licence in the views; its pad is sk-ab<licence>.
 
 Usage:
-  python3 web/scripts/build_duvernay.py --pha EXPORT.pha --las FOLDER [--summary CSV] \
+  python3 web/scripts/build_duvernay.py --pha EXPORT.pha --las FOLDER [--summary CSV] [--seconds FOLDER] \
       [--set ~/dev/fracview-sk] [--out ~/dev/fracview-sk-dv] [--cache DIR] [--jobs 4] [--limit N]
+  python3 web/scripts/build_duvernay.py --curves-only --seconds FOLDER [--out ~/dev/fracview-sk-dv]
 """
 import argparse
 import csv
@@ -64,7 +73,7 @@ import build_viking as BV            # noqa: E402
 BIN = build_sk.BIN
 SOURCE = "Photon export (Duvernay)"
 SAMPLE = 64                          # values a well gives each kind's scale
-DEFAULTS = {"pha": "", "las": "", "summary": "", "set": "~/dev/fracview-sk", "out": "~/dev/fracview-sk-dv",
+DEFAULTS = {"pha": "", "las": "", "summary": "", "seconds": "", "set": "~/dev/fracview-sk", "out": "~/dev/fracview-sk-dv",
             "cache": "", "jobs": "4", "limit": "0", "lab": build_sk.DEFAULTS["lab"]}
 
 
@@ -764,14 +773,203 @@ def merge_into(set_dir, part_dir, out):
     return len(pi["pads"]), pi.get("wells", 0)
 
 
+# ---------------------------------------------------------------- treatment curves
+
+POINTS = 360                         # values a chart keeps per curve, as well_json.py keeps
+NULL = -999.0                        # -999.25 and below: no reading
+# a column's name (letters and digits, lower case) -> the series it is
+CURVE_COLS = {"trpress": "press", "treatmentpressure": "press", "treatingpressure": "press",
+              "slurryrate": "rate", "surryrate": "rate",
+              "whpropconc": "wh_conc", "bhpropconc": "bh_conc", "dhpropconc": "bh_conc",
+              "bhpress": "bh_press", "bhpressure": "bh_press"}
+CURVE_UNITS = {"press": "MPa", "rate": "m3/min", "wh_conc": "kg/m3", "bh_conc": "kg/m3", "bh_press": "MPa"}
+# a unit as written -> (the series' own unit, the factor to it)
+UNIT_TO = {"mpa": 1.0, "kpa": 0.001, "psi": 0.00689476,
+           "m3/min": 1.0, "bbl/min": 0.158987, "bpm": 0.158987,
+           "kg/m3": 1.0, "lb/gal": 119.826, "ppa": 119.826, "ppg": 119.826}
+# readings no chart of that series makes in its own unit: a file this far out
+# is in some other unit and its column is left out
+CURVE_MAX = {"press": 250.0, "rate": 40.0, "wh_conc": 3000.0, "bh_conc": 3000.0, "bh_press": 250.0}
+_alnum = lambda s: re.sub(r"[^a-z0-9]", "", str(s).lower())
+
+
+def read_seconds(path):
+    """A 1-second treatment CSV (the Lab's -seconds.csv layout: UWI, STAGE,
+    DATETIME, ELAPSED, TIMESTAMP, LABEL, then a column per curve; second row
+    the units) -> {uwi, charts: [{label, date, start, t, series {key: array}}],
+    units, dropped}. A chart is one STAGE number's rows, in file order."""
+    import numpy as np
+    import pandas as pd
+    with open(path, newline="", encoding="utf-8", errors="replace") as f:
+        rd = csv.reader(f)
+        head, units = next(rd), next(rd)
+    head = [h.strip() for h in head]
+    keys, dropped, used = {}, [], set()
+    for i, h in enumerate(head[6:], 6):
+        k = CURVE_COLS.get(_alnum(h))
+        if not k or k in used:
+            dropped.append(h)
+            continue
+        u = (units[i] if i < len(units) else "").strip()
+        f = UNIT_TO.get(u.lower().replace(" ", ""))
+        # a missing unit, or a placeholder ("units_TreatmentPressure"): the series' own, checked below
+        if f is None and u and not u.lower().startswith("units"):
+            dropped.append("%s (%s)" % (h, u))
+            continue
+        keys[h] = (k, f if f is not None else 1.0)
+        used.add(k)
+    df = pd.read_csv(path, skiprows=[1], low_memory=False, dtype={head[0]: str, head[5]: str})
+    df.columns = head[:len(df.columns)]
+    for h, (k, f) in list(keys.items()):
+        v = pd.to_numeric(df[h], errors="coerce").to_numpy(float)
+        v[v <= NULL] = np.nan
+        v = v * f
+        fin = v[np.isfinite(v)]
+        if fin.size and np.percentile(fin, 99) > CURVE_MAX[k]:
+            dropped.append("%s (readings too high for %s)" % (h, CURVE_UNITS[k]))
+            del keys[h]
+            continue
+        df[h] = v
+    uwi = str(df[head[0]].dropna().iloc[0]).strip() if len(df) else ""
+    el = pd.to_numeric(df[head[3]], errors="coerce")
+    if el.isna().all():
+        el = pd.to_numeric(df[head[4]], errors="coerce")
+    df["_t"] = el
+    charts = []
+    for _num, g in df.groupby(head[1], sort=False):
+        t = g["_t"].to_numpy(float)
+        ok = np.isfinite(t)
+        if ok.sum() < 2:
+            continue
+        g, t = g[ok], t[ok] - t[ok].min()
+        label = str(g[head[5]].iloc[0]).strip() if head[5] in g and str(g[head[5]].iloc[0]).strip() not in ("", "nan") else str(_num)
+        stamp = str(g[head[2]].iloc[0]).strip()
+        charts.append({"label": label, "date": stamp[:10], "start": stamp[11:19], "t": t,
+                       "series": {k: g[h].to_numpy(float) for h, (k, _f) in keys.items()}})
+    return {"uwi": uwi, "charts": charts, "units": {k: CURVE_UNITS[k] for k, _f in keys.values()}, "dropped": dropped}
+
+
+def chart_stage(c, export):
+    """One chart -> a stage entry in the well file's form (well_json.py's):
+    each curve averaged into bins of step_s seconds along the chart's own
+    clock, POINTS bins at most, None where a bin has no reading. The chart
+    is stood at the export's stage of its number (46A and 46B both at 46)."""
+    import numpy as np
+    t = c["t"]
+    dur = float(t.max())
+    d = np.diff(np.sort(t))
+    native = float(np.median(d[d > 0])) if (d > 0).any() else 1.0
+    # a bin holds two samples or more wherever the chart has them
+    step = max(math.ceil(dur / (POINTS - 1)) if dur > 0 else 1, 1 if native <= 1.0 else math.ceil(1.5 * native))
+    n = int(dur // step) + 1
+    b = np.minimum((t // step).astype(int), n - 1)
+    series, peaks = {}, {}
+    for k, v in c["series"].items():
+        ok = np.isfinite(v)
+        if not ok.any():
+            continue
+        cnt = np.bincount(b[ok], minlength=n)
+        tot = np.bincount(b[ok], weights=v[ok], minlength=n)
+        series[k] = [round(float(s / m), 3) if m else None for s, m in zip(tot, cnt)]
+        peaks[k] = round(float(v[ok].max()), 3)
+    m = re.match(r"\s*(\d+)", c["label"])
+    num = m.group(1) if m else None
+    st = export.get(num) if num else None
+    top, base = (st.get("top_m"), st.get("base_m")) if st else (None, None)
+    return {"n": int(num) if num else 10 ** 9, "label": c["label"], "stage": num if st else None,
+            "top_m": top, "base_m": base, "placed": top is None,
+            "date": c["date"], "start": c["start"], "clock_chart": False,
+            "minutes": round(dur / 60.0, 1), "step_s": step, "source": "1-second CSV",
+            "series": series, "peaks": peaks,
+            "notes": ["interval from the Photon export, matched by stage number"] if st else
+                     ["no stage of this number in the Photon export: not placed on the well"]}
+
+
+def add_curves(out, folder, rep=None):
+    """The treatment CSVs in FOLDER (named <16-character UWI>...csv) as stage
+    charts on their wells in the set OUT, matched by UWI: each well file gets
+    its stages, units and file; the well's record (well file, pad file,
+    pads.json) gets charts = how many. A well's charts are replaced, never
+    added to, so a run can be repeated. -> wells given charts."""
+    rep = rep if rep is not None else Counter()
+    px = json.load(open(os.path.join(out, "pads.json")))
+    by_uwi = {}
+    for p in px["pads"]:
+        for w in p["wells"]:
+            if w.get("prov") == "AB" and w.get("uwi"):
+                by_uwi.setdefault(re.sub(r"[^0-9A-Z]", "", w["uwi"].upper()), []).append((p, w))
+    done = {}
+    for path in sorted(glob.glob(os.path.join(folder, "*.csv"))):
+        name = os.path.basename(path)
+        hits = by_uwi.get(name[:16].upper(), [])
+        if len(hits) != 1:
+            rep["curve files with %s (left out)" % ("no well in the set" if not hits else "two wells of that UWI")] += 1
+            continue
+        p, row = hits[0]
+        wa = row["wa"]
+        if wa in done:
+            rep["curve files for a well that already has charts from another file (left out)"] += 1
+            continue
+        got = read_seconds(path)
+        for h in got["dropped"]:
+            rep["curve columns left out: %s" % h] += 1
+        pf = json.load(open(os.path.join(out, "pads", p["id"] + ".json")))
+        prow = next(x for x in pf["wells"] if x["well"]["wa"] == wa)
+        export = {str(s["label"]): s for s in prow["stages"]}
+        stages, seen = [], Counter()
+        for c in got["charts"]:
+            s = chart_stage(c, export)
+            if not s["series"]:
+                rep["charts with no readings (left out)"] += 1
+                continue
+            seen[s["label"]] += 1
+            if seen[s["label"]] > 1:           # one label charted twice: the second is told apart
+                s["label"] = "%s (%d)" % (s["label"], seen[s["label"]])
+            stages.append(s)
+        stages.sort(key=lambda s: (s["n"], s["label"]))
+        if not stages:
+            rep["curve files with no charts (left out)"] += 1
+            continue
+        rep["charts"] += len(stages)
+        rep["charts not placed (no export stage of their number)"] += sum(1 for s in stages if s["stage"] is None)
+        wfp = os.path.join(out, "wells", wa + ".json")
+        wf = json.load(open(wfp))
+        wf.update(stages=stages, units=got["units"], file=name)
+        wf["well"]["charts"] = len(stages)
+        json.dump(wf, open(wfp, "w"), separators=(",", ":"))
+        prow["well"]["charts"] = len(stages)
+        json.dump(pf, open(os.path.join(out, "pads", p["id"] + ".json"), "w"), separators=(",", ":"))
+        row["charts"] = len(stages)
+        done[wa] = len(stages)
+    json.dump(px, open(os.path.join(out, "pads.json"), "w"), separators=(",", ":"))
+    if done:
+        ixp = os.path.join(out, "index.json")
+        ix = json.load(open(ixp))
+        tail = "; treatment curves for %d Duvernay wells from 1-second CSVs (private, local only)" % len(done)
+        ix["source"] = re.sub(r"; treatment curves for \d+ Duvernay wells[^;]*", "", ix.get("source", "")) + tail
+        json.dump(ix, open(ixp, "w"), separators=(",", ":"))
+    rep["wells with treatment curves"] = len(done)
+    return done
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for k, v in DEFAULTS.items():
         ap.add_argument("--" + k, default=v)
     ap.add_argument("--logs-only", action="store_true", help="read the LAS into CACHE and stop")
+    ap.add_argument("--curves-only", action="store_true",
+                    help="add --seconds' charts to the set already at --out, and nothing else")
     a = ap.parse_args(argv)
-    for k in ("pha", "las", "summary", "set", "out", "cache", "lab"):
+    for k in ("pha", "las", "summary", "seconds", "set", "out", "cache", "lab"):
         setattr(a, k, os.path.expanduser(getattr(a, k)))
+    if a.curves_only:
+        if not a.seconds:
+            ap.error("--curves-only needs --seconds")
+        rep = Counter()
+        add_curves(a.out, a.seconds, rep)
+        for k, v in sorted(rep.items()):
+            print("  %6d  %s" % (v, k), file=sys.stderr)
+        return
     if not a.pha:
         ap.error("--pha is needed")
     build_sk.use_lab(a.lab)
@@ -793,6 +991,11 @@ def main(argv=None):
     n_pads, n_wells = merge_into(a.set, part, a.out)
     shutil.rmtree(part, ignore_errors=True)
     print("added %d pads, %d wells -> %s" % (n_pads, n_wells, a.out), file=sys.stderr)
+    if a.seconds:
+        rep = Counter()
+        add_curves(a.out, a.seconds, rep)
+        for k, v in sorted(rep.items()):
+            print("  %6d  %s" % (v, k), file=sys.stderr)
 
 
 if __name__ == "__main__":

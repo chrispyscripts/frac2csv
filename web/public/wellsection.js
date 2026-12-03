@@ -127,7 +127,14 @@ function assemble(d, row) {
 
   // stages: as filed with the BCER (they carry the summaries), marked where the Lab's curves exist
   const hasSeries = s => s.series && Object.values(s.series).some(a => Array.isArray(a) && a.some(v => v != null));
-  const curves = new Map((d.stages || []).filter(hasSeries).map(s => [String(s.label), s]));
+  const charted = (d.stages || []).filter(hasSeries), curves = new Map(charted.map(s => [String(s.label), s]));
+  // a stage charted only in parts or again (46A and 46B, 13-2nd-attempt: an
+  // Alberta chart says which stage it stands at): its longest chart
+  for (const s of charted) {
+    if (s.stage == null) continue;
+    const k = String(s.stage), have = curves.get(k);
+    if (!have || (have.stage != null && String(have.label) !== k && (s.minutes || 0) > (have.minutes || 0))) curves.set(k, s);
+  }
   const filed = row && row.stages && row.stages.length ? row.stages : d.bcer_stages || [];
   const seen = new Set(), stages = [];
   const add = s => {
@@ -142,7 +149,8 @@ function assemble(d, row) {
                   minutes: c ? c.minutes : null });
   };
   filed.forEach(add);
-  (d.stages || []).forEach(add);
+  // a chart stood at a stage already drawn is that stage's, not a stage of its own
+  (d.stages || []).forEach(s => { if (s.stage == null || !seen.has(String(s.stage))) add(s); });
   if (!stages.length && row) (row.depth_intervals || []).forEach(s => add({ ...s, label: s.n }));
   stages.sort((a, b) => a.mid - b.mid);
   // each stage owns the lateral halfway to its neighbours: the hover target
@@ -158,7 +166,7 @@ function assemble(d, row) {
     if (dm > 0 && (b.tvd - a.tvd) / dm < Math.cos(80 * Math.PI / 180)) { heel = a.md; break; }
   }
   const logs = row && row.logs ? row.logs : null;
-  return { well: w, pad: d.pad || {}, traj, az, stages, heel, td: Math.max(end ? end.md : 0, w.td_m || 0), gamma: null, nCurves: curves.size, units: d.units || {},
+  return { well: w, pad: d.pad || {}, traj, az, stages, heel, td: Math.max(end ? end.md : 0, w.td_m || 0), gamma: null, nCurves: stages.filter(s => s.curves).length, units: d.units || {},
            logs, lw: { logs } };
 }
 
@@ -682,7 +690,7 @@ function drawHover() {
       const bits = [s.date && `${s.date}${s.start ? ' ' + s.start : ''}`, s.proppant != null && `${fmt(s.proppant, 1)} t`,
         s.fluid != null && `${fmt(s.fluid)} m³`, s.rate != null && `${fmt(s.rate, 1)} m³/min`, s.pmax != null && `max ${fmt(s.pmax, 1)} MPa`].filter(Boolean);
       if (bits.length) lines.push(`<span class="m">${bits.join(' · ')}</span>`);
-      lines.push(s.curves ? 'Click to open its chart in a window' : '<span class="m">Filed with the BCER; no curves yet</span>');
+      lines.push(s.curves ? 'Click to open its chart in a window' : `<span class="m">${LOCAL_W() ? 'No treatment curves for this stage' : 'Filed with the BCER; no curves yet'}</span>`);
     }
     if (s) { tip.hidden = true; showCard(s, [(hover.ext ? 'Wine rack line · ' : '') + `MD ${fmt(hover.md)} m · TVD ${fmt(hover.tvd)} m${gr != null ? ` · GR ${fmt(gr)} API` : ''}`]); }
     else {
@@ -743,7 +751,7 @@ function showCard(s, readout, anchor) {
     card.querySelector('.ws-card-p').textContent = mb ? '' : pumped.join(' · ');
   }
   card.querySelector('.ws-card-r').innerHTML = (readout || []).join('<br>');
-  card.querySelector('.ws-card-f').textContent = s.curves ? 'Click to open this stage’s chart in a window' : 'Filed with the BCER; the Lab has not read its curves yet';
+  card.querySelector('.ws-card-f').textContent = s.curves ? 'Click to open this stage’s chart in a window' : LOCAL_W() ? 'No treatment curves for this stage' : 'Filed with the BCER; the Lab has not read its curves yet';
   const cv = card.querySelector('canvas'), legend = card.querySelector('.ws-card-l');
   cv.hidden = legend.hidden = !s.series;
   card.classList.remove('below', 'side-r', 'side-l');
@@ -1002,6 +1010,7 @@ function note(html) {
   const n = $('ws-note'); n.innerHTML = html; n.hidden = false;
   clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, 9000);
 }
+const LOCAL_W = () => /^(SK|DR\d+-)/.test(String(WA));
 const chartsUrl = label => `wellview.html?wa=${encodeURIComponent(WA)}${label ? '&stage=' + encodeURIComponent(label) : ''}`;
 // A stage's charts open in a window of their own, so the map or 3D view this
 // section sits under stays where it is. One window, reused: a stage of the well
@@ -1030,7 +1039,7 @@ function openStage(s) {
     });
     return;
   }
-  if (!label) { note(`Stage ${esc(s ? s.label : '')} was filed with the BCER; the Lab has not read its curves yet.`); return; }
+  if (!label) { note(LOCAL_W() ? `Stage ${esc(s ? s.label : '')} has no treatment curves.` : `Stage ${esc(s ? s.label : '')} was filed with the BCER; the Lab has not read its curves yet.`); return; }
   stageWindow(s);
 }
 

@@ -157,10 +157,12 @@ async function open(p, lngLat) {
     dt.textContent = k; dd.textContent = v; dl.append(dt, dd);
   }
   // its chart, where the Lab has read the stage's curves (the well file says)
-  if (SL && SL.isLocalWell(p.wa)) return;
+  if (SL && SL.isDropWell(p.wa)) return;
   try {
     const d = await getJSON(SL ? SL.wellUrl(p.wa) : `data/wells/${encodeURIComponent(p.wa)}.json`);
-    const st = (d.stages || []).find(s => String(s.label != null ? s.label : s.n) === String(p.label));
+    // its chart by label, else one stood at the stage (an Alberta stage charted in parts: 46A, 46B)
+    const st = (d.stages || []).find(s => String(s.label != null ? s.label : s.n) === String(p.label))
+      || (d.stages || []).find(s => s.stage != null && String(s.stage) === String(p.label));
     const has = st && st.series && Object.values(st.series).some(a => Array.isArray(a) && a.some(v => v != null));
     if (!has || popup !== me) return;
     const a = document.createElement('button');

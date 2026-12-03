@@ -68,6 +68,22 @@ function niceCeil(v) {
 }
 const tMax = st => Math.max(st.dsec, (st.n - 1) * st.dsec);
 const stageId = st => `${WA} · ${st.label}`;
+// a Saskatchewan or Alberta well (SK…, from the local set) is named by its
+// licence and read from the set's own folder; a BC well by its WA
+const LOCAL = /^SK/.test(WA);
+const WID = LOCAL ? `Licence ${WA.replace(/^SKAB/, '').replace(/^SK/, '').replace(/-\d+$/, '')}${/^SKAB/.test(WA) ? ' (AB)' : ''}` : `WA ${WA}`;
+const wellFile = () => `${LOCAL ? 'data/sk/wells/' : 'data/wells/'}${encodeURIComponent(WA)}.json`;
+// a stage asked for by label: its chart, else (a stage charted in parts, or
+// again: 46A and 46B, 13-2nd-attempt) the longest chart stood at that stage
+function stageIndex(want) {
+  if (want == null) return -1;
+  want = String(want);
+  const i = STAGES.findIndex(s => s.label === want);
+  if (i >= 0) return i;
+  let best = -1;
+  STAGES.forEach((s, k) => { if (s.stage === want && (best < 0 || tMax(s) > tMax(STAGES[best]))) best = k; });
+  return best;
+}
 
 function buildStages(d) {
   const units = d.units || {};
@@ -90,7 +106,7 @@ function buildStages(d) {
     const n = Math.max(0, ...channels.map(c => c.values.length));
     return { label: String(s.label), n, dsec: s.step_s || 1, date: s.date || '', start: s.start || '',
              clock0: isFinite(clock0) ? clock0 : null, utc0: isFinite(utc0) ? utc0 : null, top_m: s.top_m, base_m: s.base_m,
-             placed: !!s.placed, minutes: s.minutes, channels };
+             placed: !!s.placed, minutes: s.minutes, stage: s.stage != null ? String(s.stage) : null, channels };
   }).filter(s => s.channels.length)
     .sort((a, b) => (parseFloat(a.label) - parseFloat(b.label)) || (a.label < b.label ? -1 : 1));
 }
@@ -99,25 +115,28 @@ function buildStages(d) {
 async function load() {
   let d;
   try {
-    const r = await fetch(`data/wells/${encodeURIComponent(WA)}.json`);
+    const r = await fetch(wellFile());
     if (!r.ok) throw Error(r.status);
     d = await r.json();
   } catch (e) {
-    $('wc-name').textContent = `Well ${WA || '?'} not found`;
+    $('wc-name').textContent = `Well ${LOCAL ? WID : WA || '?'} not found`;
     return;
   }
   W = d;
   const w = d.well || {};
-  document.title = `FracView — ${w.name || 'WA ' + WA}`;
-  $('wc-name').textContent = w.name || `WA ${WA}`;
+  document.title = `FracView — ${w.name || WID}`;
+  $('wc-name').textContent = w.name || WID;
   STAGES = buildStages(d);
-  $('wc-ident').textContent = [`WA ${WA}`, w.uwi, d.pad && d.pad.name,
-    STAGES.length ? `${STAGES.length} of ${(d.stages || []).length} stages with treatment curves`
+  $('wc-ident').textContent = [WID, w.uwi, d.pad && d.pad.name,
+    STAGES.length && LOCAL ? `${STAGES.length} treatment charts over ${new Set(STAGES.map(s => s.stage || s.label)).size} stages`
+      : STAGES.length ? `${STAGES.length} of ${(d.stages || []).length} stages with treatment curves`
+      : LOCAL ? `${w.stages_filed || 0} stages · no treatment curves`
       : `${(d.bcer_stages || d.stages || []).length} stages filed · no treatment curves yet`].filter(Boolean).join(' · ');
   const steps = STAGES.map(s => s.dsec).sort((a, b) => a - b);
-  $('wc-foot').textContent = STAGES.length
-    ? `Curves: the Lab's read of ${d.file || 'the operator’s frac report'}, kept at ~${fmt(STAGES[0].n)} points a stage (one every ${steps[0]}–${steps[steps.length - 1]} s). Stacked and Sequential (the Lab's FracView) are Carmine's Lab views, read-only here.`
-    : '';
+  const kept = `kept at ~${fmt(STAGES[0] ? STAGES[0].n : 0)} points a stage (one every ${steps[0]}–${steps[steps.length - 1]} s)`;
+  $('wc-foot').textContent = !STAGES.length ? ''
+    : LOCAL ? `Curves: ${d.file || 'a 1-second treatment file'}, its 1-second readings ${kept}. A stage charted in parts or more than once (46A and 46B, a second attempt) has a chart for each, stood at its stage's interval from the Photon export. Stacked and Sequential (the Lab's FracView) are Carmine's Lab views, read-only here.`
+    : `Curves: the Lab's read of ${d.file || 'the operator’s frac report'}, ${kept}. Stacked and Sequential (the Lab's FracView) are Carmine's Lab views, read-only here.`;
   if (!STAGES.length) {
     // no curves yet: the stages as filed with the BCER still say what was pumped where
     const filed = (d.bcer_stages || []).filter(s => s.top_m != null || s.avg_rate_m3_min != null)
@@ -129,6 +148,7 @@ async function load() {
     const p = document.createElement('p');
     p.textContent = filed.length
       ? `No treatment curves yet: the Lab has not read this well's frac report. These are its ${filed.length} stages as filed with the BCER.`
+      : LOCAL ? 'There are no treatment curves for this well: only its stages\' depths and dates, in the well section.'
       : 'No treatment curves have been extracted for this well yet.';
     box.append(p);
     if (filed.length) {
@@ -150,8 +170,7 @@ async function load() {
   }
   renderSteps();
   loadQuakes();
-  const want = new URLSearchParams(location.search).get('stage');
-  const i = want != null ? STAGES.findIndex(s => s.label === want) : -1;
+  const i = stageIndex(new URLSearchParams(location.search).get('stage'));
   selectStage(i >= 0 ? i : 0);
 }
 
@@ -486,8 +505,8 @@ function stackedPayload() {
   const st = STAGES[sel];
   if (!st) return { type: 'stacked:none', seq: stackSeq, id: '' };
   return {
-    type: 'stacked:stage', seq: stackSeq, id: stageId(st), file: `WA ${WA}`, chart: st.label,
-    title: `Stage ${st.label} · WA ${WA}`,
+    type: 'stacked:stage', seq: stackSeq, id: stageId(st), file: WID, chart: st.label,
+    title: `Stage ${st.label} · ${WID}`,
     sub: [st.date && `${st.date} ${st.start}`, `${fmt(tMax(st) / 60)} min`].filter(Boolean).join(' · '),
     n: st.n, dsec: st.dsec, tMax: tMax(st), t0: view.t0, t1: view.t1, clock0: st.clock0,
     page: null, pageCount: 0,
@@ -534,7 +553,7 @@ function fvLayout(stages) {
 function fvPayload() {
   const L = fvLayout(STAGES);
   return {
-    type: 'fv:well', file: `WA ${WA}`, uwi: (W.well && W.well.uwi) || '', synthetic: L.synthetic, jumps: L.jumps,
+    type: 'fv:well', file: WID, uwi: (W.well && W.well.uwi) || '', synthetic: L.synthetic, jumps: L.jumps,
     stages: L.order.map((i, k) => {
       const s = STAGES[i];
       return { key: s.label, label: s.label, date: s.date, made: L.invented.has(k) ? (L.why[k] || 'placed') : '',
@@ -546,7 +565,7 @@ function fvPayload() {
 }
 function fvSel() {
   const w = win('frac'), st = STAGES[sel];
-  if (w && st) try { w.postMessage({ type: 'fv:sel', file: `WA ${WA}`, label: st.label }, ORIGIN); } catch (e) { /* loading */ }
+  if (w && st) try { w.postMessage({ type: 'fv:sel', file: WID, label: st.label }, ORIGIN); } catch (e) { /* loading */ }
 }
 
 addEventListener('message', e => {
@@ -636,7 +655,7 @@ $('wc-section').onclick = () => {
 addEventListener('message', e => {
   const m = e.data;
   if (e.origin !== ORIGIN || !m || m.type !== 'ws:select-stage' || String(m.wa) !== WA) return;
-  const i = STAGES.findIndex(s => s.label === String(m.label));
+  const i = stageIndex(m.label);
   if (i >= 0) selectStage(i);
 });
 if (secChan && !SOLO) secChan.onmessage = e => {
@@ -644,7 +663,7 @@ if (secChan && !SOLO) secChan.onmessage = e => {
   if (m.type === 'hello') { secChan.postMessage({ type: 'claim', from: ME, page: 'charts' }); return; }
   if (m.type !== 'open-stage' || m.to !== ME || !m.wa) return;
   secChan.postMessage({ type: 'ack', id: m.id });
-  const i = String(m.wa) === WA && m.label != null ? STAGES.findIndex(s => s.label === String(m.label)) : -1;
+  const i = String(m.wa) === WA ? stageIndex(m.label) : -1;
   if (i >= 0) selectStage(i);
   else if (String(m.wa) !== WA) location.href = `wellview.html?wa=${encodeURIComponent(m.wa)}${m.label ? '&stage=' + encodeURIComponent(m.label) : ''}`;
 };

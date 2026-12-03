@@ -309,7 +309,7 @@ function features() {
       if (!w.path || w.path.length < 2) continue;
       const props = { wa: w.wa, name: w.name, uwi: w.uwi || "", td: w.td, tvd: w.tvd, lateral: w.lateral,
                       stages: w.stages || 0, ports: w.ports || 0, logs: w.logs || 0, ws: w.ws || 0, stations: w.stations || 0,
-                      comments: w.comments || 0, est: w.est || 0, prov: w.prov || "", color: p.color, pad: p.name };
+                      comments: w.comments || 0, est: w.est || 0, prov: w.prov || "", charts: w.charts || 0, color: p.color, pad: p.name };
       lines.push({ type: "Feature", geometry: { type: "LineString", coordinates: w.path }, properties: props });
       toes.push({ type: "Feature", geometry: { type: "Point", coordinates: w.path[w.path.length - 1] }, properties: props });
     }
@@ -693,7 +693,8 @@ function openWell(p, lngLat) {
     p.pad, p.td ? `TD ${fmt(p.td)} m` : null, p.tvd ? `TVD ${fmt(p.tvd)} m` : null,
     p.lateral ? `lateral ${fmt(p.lateral)} m` : null,
     p.ports ? `${p.ports} stages at BCER depths` : null,
-    sk && p.prov === "AB" ? [p.logs ? "LAS logs: gamma and curves along the well" : null, p.stages ? `${p.stages} frac stages` : null,
+    sk && p.prov === "AB" ? [p.logs ? "LAS logs: gamma and curves along the well" : null,
+          p.stages ? `${p.stages} frac stages${p.charts ? `, ${p.charts} treatment charts` : ""}` : p.charts ? `${p.charts} treatment charts` : null,
           p.comments ? `${p.comments} formation tops (View well, then Comments)` : null].filter(Boolean).join(" · ") || "survey only"
     : sk ? [p.ws ? "WellSight mud log: rock type, porosity, shows and curves along the well" : null, p.stages ? `${p.stages} frac stages` : null,
           p.comments ? `${p.comments} geologist's comments (View well, then Comments)` : null].filter(Boolean).join(" · ") || "survey only"
@@ -706,7 +707,7 @@ function openWell(p, lngLat) {
     .setLngLat(lngLat)
     .setHTML(`<div class="pop"><b></b><div class="facts">${p.uwi ? p.uwi + " · " : ""}${id}<br>${facts.join(" · ")}</div>
               <div class="acts"><button type="button" class="view">View well</button><button type="button" data-act="dw">Data window ↗</button>
-              ${sk ? "" : `<a href="wellview.html?wa=${encodeURIComponent(p.wa)}">Charts →</a>`}</div></div>`)
+              ${sk && !p.charts ? "" : `<a href="wellview.html?wa=${encodeURIComponent(p.wa)}">Charts →</a>`}</div></div>`)
     .addTo(map);
   popup.getElement().querySelector(".pop > b").textContent = p.name;
   // picking a well opens it whole in 2D, docked below (or in its popped-out window);

@@ -30,6 +30,8 @@ const parse = q => (q || '').split(',').map(x => x.trim()).filter(Boolean).map(x
   return i > 0 ? { wa: decodeURIComponent(x.slice(0, i)), label: decodeURIComponent(x.slice(i + 1)) } : null;
 }).filter(Boolean);
 const key = (wa, label) => String(wa) + ':' + String(label);
+// a well's name where it has none: its WA, or a Saskatchewan or Alberta licence
+const wid = wa => /^SK/.test(String(wa)) ? `Licence ${String(wa).replace(/^SKAB/, '').replace(/^SK/, '').replace(/-\d+$/, '')}${/^SKAB/.test(String(wa)) ? ' (AB)' : ''}` : `WA ${wa}`;
 const chartsUrl = c => `wellview.html?wa=${encodeURIComponent(c.wa)}&stage=${encodeURIComponent(c.label)}`;
 
 function make(wa, label) {
@@ -60,13 +62,13 @@ function head(c) {
   const t = el.querySelector('.sg-title');
   t.replaceChildren();
   const b = document.createElement('b'); b.textContent = `Stage ${c.label}`;
-  const sp = document.createElement('span'); sp.textContent = ' · ' + (c.name || `WA ${c.wa}`);
+  const sp = document.createElement('span'); sp.textContent = ' · ' + (c.name || wid(c.wa));
   t.append(b, sp);
-  el.querySelector('.sg-meta').textContent = [`WA ${c.wa}`, c.pad, c.stages.length ? `stage ${i + 1} of ${c.stages.length} with curves` : null].filter(Boolean).join(' · ');
+  el.querySelector('.sg-meta').textContent = [wid(c.wa), c.pad, c.stages.length ? `stage ${i + 1} of ${c.stages.length} with curves` : null].filter(Boolean).join(' · ');
   el.querySelector('.sg-prev').disabled = i <= 0;
   el.querySelector('.sg-next').disabled = i < 0 || i >= c.stages.length - 1;
   el.querySelector('.sg-charts').href = chartsUrl(c);
-  el.setAttribute('aria-label', `Stage ${c.label}, ${c.name || 'WA ' + c.wa}`);
+  el.setAttribute('aria-label', `Stage ${c.label}, ${c.name || wid(c.wa)}`);
 }
 // a card's chart says what it shows: on load, and when it is stepped to another stage
 addEventListener('message', e => {
@@ -115,7 +117,7 @@ function save() {
   $('sg-empty').hidden = n > 0;
   const wells = new Set(cards.map(c => c.wa)).size;
   $('sg-sub').textContent = n ? `${n} stage${n > 1 ? 's' : ''}${wells > 1 ? ` from ${wells} wells` : ''} · newest at the bottom` : 'No stages yet';
-  document.title = 'FracView — ' + (n === 1 ? `Stage ${cards[0].label} · ${cards[0].name || 'WA ' + cards[0].wa}` : `Stage charts${n ? ' · ' + n : ''}`);
+  document.title = 'FracView — ' + (n === 1 ? `Stage ${cards[0].label} · ${cards[0].name || wid(cards[0].wa)}` : `Stage charts${n ? ' · ' + n : ''}`);
   announce();
 }
 
