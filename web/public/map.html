@@ -391,7 +391,7 @@ function render() {
     // pointing: the pad or well under the pointer is picked out, and opens on a click
     map.on("mousemove", e => {
       const hit = pickAt(e.point), gm = window.stratumGroupMode && stratumGroupMode.active();
-      map.getCanvas().style.cursor = hit ? "pointer" : "";
+      map.getCanvas().style.cursor = hit ? (hit.layer.id === "toes" ? TOE_CURSOR : "pointer") : "";
       // in Group mode a well stands for its pad
       if (gm) { hoverWell(null); hoverPad(hit ? (hit.layer.id === "pads" ? hit.properties.id : padOfWell(hit.properties.wa)) : null); rackOffer(null); if (window.stratumStages) stratumStages.hover(null); return; }
       const stage = hit && hit.layer.id === "stages" ? hit.properties : null;
@@ -553,8 +553,28 @@ function pickAt(pt) {
   const layers = ["pads", "stages", "toes", "laterals-hit"].filter(l => map.getLayer(l));
   if (!layers.length) return null;
   const f = map.queryRenderedFeatures(pt, { layers });
-  return f.find(x => x.layer.id === "pads") || f.find(x => x.layer.id === "stages") || f.find(x => x.layer.id === "toes") || f[0] || null;
+  return f.find(x => x.layer.id === "pads") || f.find(x => x.layer.id === "stages") || toeNear(pt) || f[0] || null;
 }
+// A well's bottom end (its toe) is a dot a few pixels across: the pointer
+// takes it from TOE_PX away, the nearest one when several are that close.
+const TOE_PX = 14;
+function toeNear(pt) {
+  if (!map.getLayer("toes")) return null;
+  const f = map.queryRenderedFeatures([[pt.x - TOE_PX, pt.y - TOE_PX], [pt.x + TOE_PX, pt.y + TOE_PX]], { layers: ["toes"] });
+  let best = null, bd = Infinity;
+  for (const x of f) {
+    const c = map.project(x.geometry.coordinates), d = Math.hypot(c.x - pt.x, c.y - pt.y);
+    if (d <= TOE_PX && d < bd) { bd = d; best = x; }
+  }
+  return best;
+}
+// over a toe the pointer is a large X (a dark X edged in white, seen on light and dark maps)
+const TOE_CURSOR = (() => {
+  const x = '<path d="M7 7L25 25M25 7L7 25" stroke-linecap="round"/>';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">' +
+    '<g stroke="#ffffff" stroke-width="7">' + x + '</g><g stroke="#14212b" stroke-width="3.5">' + x + '</g></svg>';
+  return 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '") 16 16, crosshair';
+})();
 let hoveredWa = null, hoveredPad = null;
 function hoverWell(wa) {
   if (wa === hoveredWa || !map.getLayer("laterals-hl")) return;
