@@ -23,6 +23,9 @@ be marked against the key of a log whose file we have:
            reservoir quality, as the runs they draw down their column
   tracks   the log's columns: between the long lines down the log, titled
            by the header row over them
+  slide    where the log marks the hole as slid rather than rotated (its
+           Slide / Rotate column, or slide symbols): the record and values
+           the converter keeps for a log's SLIDE curve (read_slide)
   curves   each curve caption (a name, in the curve's colour, between the
            scale's two ends; again lower down where the scale changes)
            names the lines of its colour in the track between the long lines
@@ -639,10 +642,11 @@ def legend_of(doc, pages):
 RUNS = ("interval", "directional", "quality")    # groups drawn as runs down a column, not marks
 
 
-def read_pictures(doc, pages, lib):
-    """-> (tiles [(d0, d1, width, term, group)]: rock patterns and the runs
+def read_pictures(doc, pages, lib, seen=None):
+    """-> (tiles [(d0, d1, width, term, group, across0, across1, page, xref)]: rock patterns and the runs
     of the interval, slide / rotate and reservoir-quality columns; symbols
-    [{depth, group, term}]; pictures not in the legend)"""
+    [{depth, group, term}]; pictures not in the legend). seen: a list that
+    gets every picture on the log, named or not, as a Mark (read_slide)"""
     tiles, symbols, unknown = [], [], 0
     for P in pages:
         pg = doc[P.page - 1]
@@ -654,13 +658,17 @@ def read_pictures(doc, pages, lib):
             if not P.on(mid, 0.0):
                 continue
             s = lib.find(im.get("digest"), im.get("xref"), (im["width"], im["height"]))
+            if seen is not None:
+                seen.append(Mark(P, d0, d1, a0, a1, s, im.get("xref") or 0, im["bbox"]))
             if s is None:
                 unknown += 1
                 continue
             if s.group == "rock" or s.group in RUNS:
                 d0, d1 = max(d0, P.lo), min(d1, P.hi)
                 if d1 > d0:
-                    tiles.append((d0, d1, a1 - a0, s.term, s.group))
+                    # (where it sits across the log too: on a horizontal
+                    # log's cross-section, the hole's path picks the rock)
+                    tiles.append((d0, d1, a1 - a0, s.term, s.group, a0, a1, P.page, im.get("xref") or 0))
             else:
                 # a symbol hangs from its depth: LogViewer draws it from
                 # there down (a stringer's bar runs a metre or more below)
@@ -678,7 +686,8 @@ def rocks_from_tiles(tiles, step=0.05):
     top = min(t[0] for t in tiles)
     n = int(math.ceil((max(t[1] for t in tiles) - top) / step)) + 1
     bins = [None] * n
-    for d0, d1, w, term, _g in tiles:
+    for tile in tiles:
+        d0, d1, w, term = tile[:4]
         i0, i1 = int((d0 - top) / step + 0.5), int((d1 - top) / step + 0.5)
         for i in range(max(0, i0), min(n, i1)):
             b = bins[i]
@@ -702,13 +711,527 @@ def intervals_from_tiles(tiles, join_m=0.05):
     """the interval, slide / rotate and quality runs: {top, base, group,
     term}, touching pictures of one term joined"""
     out = []
-    for d0, d1, _w, term, g in sorted((t for t in tiles if t[4] in RUNS), key=lambda t: (t[4], t[3], t[0])):
+    for d0, d1, _w, term, g in (t[:5] for t in sorted((t for t in tiles if t[4] in RUNS), key=lambda t: (t[4], t[3], t[0]))):
         if out and out[-1]["group"] == g and out[-1]["term"] == term and d0 <= out[-1]["base"] + join_m:
             out[-1]["base"] = round(max(out[-1]["base"], d1), 3)
         else:
             out.append({"top": round(d0, 3), "base": round(d1, 3), "group": g, "term": term})
     out.sort(key=lambda r: (r["top"], r["group"]))
     return out
+
+
+# ---------------------------------------------------------------- the hole's path
+# A horizontal log's rock column is a cross-section: the beds above and below
+# the hole, each in its TVD band, with the hole's path drawn through them along
+# MD. The rock the hole drilled is the bed under the path, not the bed drawn
+# widest (a thick bed beside the hole is drawn wider than a thin one it runs
+# through). The converter takes a horizontal log's rock the same way, from the
+# grid cell the drilled path crosses. The path is found two ways:
+#   stations  the "MD … TVD … INC … AZ …" labels printed along the path, put
+#             on the section's own TVD scale: a row of TVD values printed
+#             across it ("700.00 TVD  705.00  710.00"), printed again where
+#             the section's TVD window steps
+#   line      the line drawn clearly thicker than every other line in the
+#             section (printouts that print no stations draw the path so)
+SECTION_WORDS = ("cross", "section", "bore")
+_STATION = re.compile(r"\bMD\s+(\d+(?:\.\d+)?)\s+TVD\s+(-?\d+(?:\.\d+)?)")
+_NUM = re.compile(r"^-?\d+(?:\.\d+)?$")
+SNAP_PT = 12.0          # how far the stations' place may be from the drawn path
+
+
+def section_track(tracks):
+    """the cross-section column of a horizontal log, or None"""
+    rt = [t for t in tracks or [] if "rock" in t["keys"] and any(w in t["title"].lower() for w in SECTION_WORDS)]
+    return max(rt, key=lambda t: t["x1"] - t["x0"]) if rt else None
+
+
+def _section_words(doc, P, sec):
+    """the page's words in the section, in the PDF's reading order: (word, depth, across)"""
+    out = []
+    for w in doc[P.page - 1].get_text("words"):
+        x, y = (w[0] + w[2]) / 2, (w[1] + w[3]) / 2
+        a, d = P.across(x, y), P.depth(x, y)
+        if sec["x0"] < a < sec["x1"] and P.lo - 1 <= d <= P.hi + 1:
+            out.append((w[4], d, a, (w[5], w[6], w[7])))
+    out.sort(key=lambda r: r[3])
+    return out
+
+
+def _scale_rows(words):
+    """the TVD scale rows on a page: [(depth, slope, intercept)], across =
+    slope * TVD + intercept, from rows of evenly spaced TVD values"""
+    rows = []
+    nums = []
+    for i, (w, d, a, _k) in enumerate(words):
+        prev = words[i - 1][0].upper() if i else ""
+        # a station's values follow MD, TVD, INC and AZ; a scale's own
+        # "700.00 TVD 705.00 710.00" has values after its TVD too
+        station = prev in ("MD", "INC", "AZ") or (prev == "TVD" and i >= 3 and words[i - 3][0].upper() == "MD")
+        if _NUM.match(w) and not station:
+            nums.append((d, a, float(w), i))
+    # a row is placed by the value printed before its "TVD" (the labels are
+    # often printed sideways, the word "TVD" then lower down the log than
+    # the row of values it names)
+    tvd_rows = [words[i - 1][1] for i, (w, d, a, _k) in enumerate(words)
+                if w.upper() == "TVD" and i and _NUM.match(words[i - 1][0])
+                and (i < 2 or words[i - 2][0].upper() != "MD")]
+    for d0 in tvd_rows:
+        pts = [(v, a) for d, a, v, _i in nums if abs(d - d0) < 0.6]
+        pts = sorted(set(pts))
+        if len(pts) < 3:
+            continue
+        n = len(pts)
+        mv = sum(v for v, _a in pts) / n
+        ma = sum(a for _v, a in pts) / n
+        sxx = sum((v - mv) ** 2 for v, _a in pts)
+        if sxx <= 0:
+            continue
+        k = sum((v - mv) * (a - ma) for v, a in pts) / sxx
+        b = ma - k * mv
+        if abs(k) < 1e-6 or max(abs(a - (k * v + b)) for v, a in pts) > 3.0:
+            continue
+        rows.append((d0, k, b))
+    return rows
+
+
+def _interp(pts, x):
+    """linear interpolation in [(x, y)] sorted by x; None outside"""
+    if not pts or x < pts[0][0] or x > pts[-1][0]:
+        return None
+    lo, hi = 0, len(pts) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if pts[mid][0] <= x:
+            lo = mid
+        else:
+            hi = mid
+    (x0, y0), (x1, y1) = pts[lo], pts[hi]
+    return y0 if x1 == x0 else y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+
+
+def _section_lines(doc, pages, sec):
+    """the lines drawn down the section (not its grey grid, not its edges),
+    by (colour, width): {key: [(d0, d1, across at d0, across at d1)]}"""
+    groups = collections.defaultdict(list)
+    for P in pages:
+        for d in doc[P.page - 1].get_drawings():
+            col = d.get("color")
+            if not col:
+                continue
+            if min(col) > 0.55 and max(col) - min(col) < 0.15:
+                continue                                    # grid lines are grey
+            key = (tuple(round(c, 2) for c in col), round(d.get("width") or 0, 2))
+            for it in d["items"]:
+                if it[0] not in ("l", "c"):
+                    continue
+                p, q = it[1], it[-1]
+                ap, aq = P.across(p.x, p.y), P.across(q.x, q.y)
+                if not (sec["x0"] + 1.5 < ap < sec["x1"] - 1.5 and sec["x0"] + 1.5 < aq < sec["x1"] - 1.5):
+                    continue
+                dp, dq = P.depth(p.x, p.y), P.depth(q.x, q.y)
+                if not (P.lo - 0.5 <= (dp + dq) / 2 <= P.hi + 0.5) or abs(dq - dp) < 1e-3:
+                    continue
+                groups[key].append((dp, dq, ap, aq) if dp <= dq else (dq, dp, aq, ap))
+    return {k: sorted(v) for k, v in groups.items()}
+
+
+def _on_segments(segs, md):
+    """where the lines of one kind cross depth md: [across]"""
+    return [a0 + (a1 - a0) * (md - d0) / (d1 - d0) for d0, d1, a0, a1 in segs if d0 <= md <= d1]
+
+
+def _path_from_stations(doc, pages, sec, lines):
+    stations, rows = {}, []
+    for P in pages:
+        words = _section_words(doc, P, sec)
+        text = " ".join(w for w, _d, _a, _k in words)
+        for m in _STATION.finditer(text):
+            stations[round(float(m.group(1)), 2)] = float(m.group(2))
+        rows += _scale_rows(words)
+    st = sorted(stations.items())
+    if len(st) < 5 or not rows:
+        return None
+    rows.sort()
+
+    def placed(md):
+        tvd = _interp(st, md)
+        if tvd is None:
+            return None
+        row = rows[0]
+        for r in rows:
+            if r[0] <= md + 0.5:
+                row = r
+        a = row[1] * tvd + row[2]
+        return a if sec["x0"] - 2 <= a <= sec["x1"] + 2 else None
+    # The scale's values are printed beside their grid lines, so the place
+    # the stations give is a few points off the drawn path: they say which
+    # drawn line is the path (the kind of line nearest them, station after
+    # station), and the path is that line.
+    votes = collections.Counter()
+    for md, _tvd in st:
+        a = placed(md)
+        if a is None:
+            continue
+        best = min(((min(abs(x - a) for x in xs_), k) for k, segs in lines.items()
+                    for xs_ in [_on_segments(segs, md)] if xs_), default=None)
+        if best and best[0] <= SNAP_PT:
+            votes[best[1]] += 1
+    drawn = lines.get(votes.most_common(1)[0][0]) if votes and votes.most_common(1)[0][1] >= len(st) / 3 else None
+
+    def at(md):
+        a = placed(md)
+        if a is None or not drawn:
+            return a
+        xs_ = _on_segments(drawn, md)
+        near = min(xs_, key=lambda x: abs(x - a)) if xs_ else None
+        return near if near is not None and abs(near - a) <= SNAP_PT else a
+    return {"how": "stations", "at": at, "top": st[0][0], "base": st[-1][0],
+            "stations": len(st), "scales": len(rows), "drawn": bool(drawn)}
+
+
+def _path_from_line(lines, span):
+    groups = {k: {"along": sum(s[1] - s[0] for s in segs), "segs": segs} for k, segs in lines.items()}
+    cands = sorted(((k, g) for k, g in groups.items() if g["along"] >= 0.3 * span), key=lambda kg: -kg[0][1])
+    if not cands:
+        return None
+    (key, g) = cands[0]
+    if len(cands) > 1 and key[1] < 1.4 * cands[1][0][1]:
+        return None                                         # no line stands out as the path
+    if g["along"] > 1.6 * span:
+        return None                                         # more than one line of that kind
+    segs = g["segs"]
+
+    def at(md):
+        hits = _on_segments(segs, md)
+        if not hits:
+            return None
+        hits.sort()
+        return hits[len(hits) // 2]
+    return {"how": "line", "at": at, "top": segs[0][0], "base": max(s[1] for s in segs),
+            "stations": 0, "scales": 0, "width": key[1]}
+
+
+def read_path(doc, pages, sec, top, bottom):
+    """where the hole runs through a horizontal log's cross-section: {how,
+    at(md) -> across or None, top, base, stations, scales}, or None"""
+    if not sec:
+        return None
+    lines = _section_lines(doc, pages, sec)
+    return _path_from_stations(doc, pages, sec, lines) or _path_from_line(lines, max(1.0, bottom - top))
+
+
+class Shown:
+    """what a printout shows at a point of its log: the page rendered once,
+    and the colour around the point matched to the pictures placed there.
+    A cross-section paints each bed by filling a rectangle with its rock's
+    picture, clipped to the bed's outline, so several rocks' pictures can sit
+    at one place on the page and only the colour tells which one shows."""
+    ZOOM = 2.0
+
+    def __init__(self, doc, pages):
+        self.doc, self.pages = doc, {P.page: P for P in pages}
+        self.pix, self.means = {}, {}
+
+    def _page(self, n):
+        if n not in self.pix:
+            import fitz
+            pg = self.doc[n - 1]
+            pm = pg.get_pixmap(matrix=fitz.Matrix(self.ZOOM, self.ZOOM), alpha=False)
+            self.pix[n] = (pm, pg.rotation_matrix)
+        return self.pix[n]
+
+    def mean(self, xref):
+        """a picture's own average colour (dark pixels left out)"""
+        if xref not in self.means:
+            import fitz
+            try:
+                pm = fitz.Pixmap(self.doc, xref)
+                if pm.n - pm.alpha != 3:
+                    pm = fitz.Pixmap(fitz.csRGB, pm)
+                self.means[xref] = self._avg(pm.samples, pm.n)
+            except Exception:  # noqa: BLE001 -- a picture that cannot be read is not chosen by colour
+                self.means[xref] = None
+        return self.means[xref]
+
+    @staticmethod
+    def _avg(samples, n):
+        s = [0, 0, 0]
+        k = 0
+        for i in range(0, len(samples) - 2, n):
+            r, g, b = samples[i], samples[i + 1], samples[i + 2]
+            if max(r, g, b) < 90:
+                continue                            # the path line, black ink
+            s[0] += r; s[1] += g; s[2] += b
+            k += 1
+        return tuple(v / k for v in s) if k else None
+
+    def at(self, page, depth, across, half_pt=2.5):
+        """the average colour on the page around (depth, across), dark ink left out"""
+        P = self.pages.get(page)
+        if not P:
+            return None
+        import fitz
+        cd = (depth - P.b) / P.a
+        ca = across / P.sign + P.origin
+        x, y = (cd, ca) if P.dc == "x" else (ca, cd)
+        pm, rot = self._page(page)
+        q = fitz.Point(x, y) * rot * self.ZOOM
+        r = int(half_pt * self.ZOOM)
+        x0, x1 = max(0, int(q.x) - r), min(pm.width - 1, int(q.x) + r)
+        y0, y1 = max(0, int(q.y) - r), min(pm.height - 1, int(q.y) + r)
+        s, k = [0, 0, 0], 0
+        for yy in range(y0, y1 + 1):
+            for xx in range(x0, x1 + 1):
+                c = pm.pixel(xx, yy)
+                if max(c[:3]) < 90:
+                    continue
+                s[0] += c[0]; s[1] += c[1]; s[2] += c[2]
+                k += 1
+        return tuple(v / k for v in s) if k else None
+
+    def pick(self, cands, page, depth, across):
+        """the term of the picture (of cands: [(term, xref)]) whose colour is
+        nearest what the page shows there, or None"""
+        seen = self.at(page, depth, across)
+        if seen is None:
+            return None
+        best = None
+        for term, xref in cands:
+            m = self.mean(xref)
+            if m is None:
+                continue
+            dist = sum((a - b) ** 2 for a, b in zip(m, seen)) ** 0.5
+            if best is None or dist < best[0]:
+                best = (dist, term)
+        return best[1] if best and best[0] <= SHOWN_MAX else None
+
+
+SHOWN_MAX = 60.0        # the farthest (RGB distance) a picture's colour may be from what shows
+
+
+CELL_M = 0.5            # the rock under the path is weighed over this much each way
+BAND_PT = 10.0          # half the width of the band along the hole a rock is weighed in
+
+
+def rocks_from_path(tiles, path, sec, step=0.05, near_pt=6.0, shown=None, band_pt=None):
+    """the rock picture under the hole's path at each depth, as intervals
+    {top, base, rock}: where no picture lies under it (or within near_pt
+    of it), no rock"""
+    rock_tiles = [t for t in tiles if t[4] == "rock" and len(t) >= 7
+                  and t[5] >= sec["x0"] - 1 and t[6] <= sec["x1"] + 1]
+    if not rock_tiles:
+        return []
+    rock_tiles.sort()
+    top = max(path["top"], rock_tiles[0][0])
+    bottom = min(path["base"], max(t[1] for t in rock_tiles))
+    out = []
+    i0 = 0
+    n = int(math.ceil((bottom - top) / step))
+    for i in range(max(0, n)):
+        d0, d1 = top + i * step, top + (i + 1) * step
+        mid = (d0 + d1) / 2
+        a = path["at"](mid)
+        if a is None:
+            continue
+        while i0 < len(rock_tiles) and rock_tiles[i0][1] < mid - 50:
+            i0 += 1
+        # a cell of mixed rock is drawn as rows of each rock's picture: the
+        # rock filling most of the cell around this depth is the one taken
+        w0, w1 = mid - CELL_M, mid + CELL_M
+        here = [t for t in rock_tiles[i0:] if t[0] < w1 and t[1] > w0] if i0 < len(rock_tiles) else []
+        under = collections.Counter()
+        for t_ in here:
+            if band_pt is not None:
+                # the band drawn along the hole: each rock by how much of the
+                # band around the path its pictures fill
+                across = min(t_[6], a + band_pt) - max(t_[5], a - band_pt)
+                if across > 0:
+                    under[t_[3]] += across * (min(t_[1], w1) - max(t_[0], w0))
+            elif t_[5] - 0.5 <= a <= t_[6] + 0.5:
+                under[t_[3]] += min(t_[1], w1) - max(t_[0], w0)
+        if shown is not None and len(under) > 1:
+            # several rocks' pictures under the path: the one that shows
+            cands = {(t_[3], t_[8]) for t_ in here if len(t_) > 8 and t_[0] <= mid <= t_[1] and t_[5] - 0.5 <= a <= t_[6] + 0.5}
+            pages_ = {t_[7] for t_ in here if len(t_) > 8 and t_[0] <= mid <= t_[1] and t_[5] - 0.5 <= a <= t_[6] + 0.5}
+            seen = shown.pick(sorted(cands), min(pages_), mid, a) if cands and pages_ else None
+            if seen:
+                under = collections.Counter({seen: 1})
+        if not under:
+            near = sorted((min(abs(a - t_[5]), abs(a - t_[6])), t_[3]) for t_ in here if t_[0] <= mid <= t_[1])
+            if near and near[0][0] <= near_pt:
+                under[near[0][1]] += 1
+        if not under and band_pt is None:
+            # no picture at the path itself: the band around it
+            for t_ in here:
+                across = min(t_[6], a + BAND_PT) - max(t_[5], a - BAND_PT)
+                if across > 0:
+                    under[t_[3]] += across * (min(t_[1], w1) - max(t_[0], w0))
+        if not under:
+            continue
+        rock = under.most_common(1)[0][0]
+        d0, d1 = round(d0, 3), round(d1, 3)
+        if out and out[-1]["rock"] == rock and abs(out[-1]["base"] - d0) < 1e-6:
+            out[-1]["base"] = d1
+        else:
+            out.append({"top": d0, "base": d1, "rock": rock})
+    return out
+
+
+# ---------------------------------------------------------------- slide / rotate
+
+class Mark:
+    """a picture or filled box on a log page, on the stitched log: depths
+    d0 < d1, across a0 < a1; swatch: its legend entry (pictures only, None
+    when the legend does not name it); fill: a box's colour (r, g, b)"""
+    __slots__ = ("P", "d0", "d1", "a0", "a1", "swatch", "xref", "bbox", "fill")
+
+    def __init__(self, P, d0, d1, a0, a1, swatch=None, xref=0, bbox=None, fill=None):
+        self.P, self.d0, self.d1, self.a0, self.a1 = P, d0, d1, a0, a1
+        self.swatch, self.xref, self.bbox, self.fill = swatch, xref, bbox, fill
+
+
+SLIDE_TERMS = re.compile(r"SLID|ORIENT", re.I)       # as the converter names a slide symbol
+WHITE = 0.9            # a box this light in every colour is a label's ground, not a mark
+INKED = 0.2            # a picture with this share of its pixels inked is a fill (a slide bar's)
+
+
+def _fills(doc, P):
+    """the filled boxes on a log page that are not near white, as Marks"""
+    out = []
+    for dr in doc[P.page - 1].get_drawings():
+        f = dr.get("fill")
+        if f is None or min(f[:3]) >= WHITE:
+            continue
+        r = dr["rect"]
+        d0, d1 = sorted((P.depth(r.x0, r.y0), P.depth(r.x1, r.y1)))
+        a0, a1 = sorted((P.across(r.x0, r.y0), P.across(r.x1, r.y1)))
+        d0, d1 = max(d0, P.lo), min(d1, P.hi)
+        if d1 - d0 > 0.005:
+            out.append(Mark(P, d0, d1, a0, a1, fill=tuple(round(c, 3) for c in f[:3])))
+    return out
+
+
+def _inked(doc, m, cache):
+    """the share of a picture's pixels that are not near white"""
+    import fitz
+    key = m.xref or (m.P.page, tuple(round(v, 1) for v in m.bbox))
+    if key not in cache:
+        try:
+            if m.xref:
+                pix = fitz.Pixmap(doc, m.xref)
+                if pix.alpha or pix.n != 3:
+                    pix = fitz.Pixmap(fitz.csRGB, pix, 0)
+            else:                                   # drawn in the page itself: look at where it is
+                pix = doc[m.P.page - 1].get_pixmap(clip=fitz.Rect(m.bbox), dpi=72, alpha=False)
+            s, n = pix.samples, pix.n
+            px = len(s) // n
+            dark = sum(1 for i in range(0, px * n, n) if min(s[i], s[i + 1], s[i + 2]) < 200)
+            cache[key] = dark / px if px else 0.0
+        except Exception:  # noqa: BLE001 -- a picture that does not decode counts as a fill
+            cache[key] = 1.0
+    return cache[key]
+
+
+def _runs(marks, join_m=0.05):
+    """[(d0, d1)] -> touching or overlapping ones joined, depth order"""
+    out = []
+    for d0, d1 in sorted(marks):
+        if out and d0 <= out[-1][1] + join_m:
+            out[-1][1] = max(out[-1][1], d1)
+        else:
+            out.append([d0, d1])
+    return [(a, b) for a, b in out]
+
+
+def read_slide(doc, pages, tracks, pictures, top, bottom, step=STEP):
+    """Where the printout marks the hole as slid (oriented, motor steering)
+    rather than rotated: the record the converter keeps for a log's SLIDE
+    curve (wellsight.slide_record), {column, category, how, step_m,
+    first_m, last_m, slide_m, intervals [{top_m, base_m}], values,
+    other_columns}, or None when nothing is marked. values are on top +
+    i * step: 1 = sliding, 0 = not, from the column's first mark to its
+    last; None outside that.
+
+    A printout marks slides in one of these ways:
+      - a column titled for them ("Slide / Rotate", "SLIDE", "SLIDES",
+        "Orient/Slide"): any box filled across most of its width (black,
+        red, a lithology fill) is a slide. A white box is a label's ground
+        and a white picture an empty cell: not slides;
+      - legend pictures named SLIDE, ORIENT SLIDE or ROTATE, in a column
+        of their own or an intervals column that also holds cores.
+    When more than one column marks them, the one with the most sliding is
+    read, as the converter does. pictures: read_pictures' seen list."""
+    cache = {}
+    found = []
+    titled = [t for t in tracks or [] if "directional" in t["keys"]]
+    fills = [m for P in pages for m in _fills(doc, P)] if titled else []
+    for t in titled:
+        w = t["x1"] - t["x0"]
+        if w <= 0:
+            continue
+
+        def inside(m, t=t, w=w):
+            a0, a1 = max(m.a0, t["x0"]), min(m.a1, t["x1"])
+            return a1 - a0 >= 0.5 * w and t["x0"] - 1 <= (m.a0 + m.a1) / 2 <= t["x1"] + 1
+
+        slid, marked = [], []
+        for m in fills:
+            if inside(m):
+                slid.append((m.d0, m.d1))
+        for m in pictures:
+            if not inside(m):
+                continue
+            s = m.swatch
+            if s is not None and s.group == "directional":
+                on = bool(SLIDE_TERMS.search(s.term or "")) or bool(SLIDE_TERMS.search(s.label or ""))
+            elif s is not None and (s.term or "").lower() in ("blank", "none", "nothing"):
+                on = False
+            else:
+                on = _inked(doc, m, cache) >= INKED
+            (slid if on else marked).append((m.d0, m.d1))
+        if slid:
+            found.append((t["title"] or "Slide / Rotate", "Slide / rotate", slid, marked,
+                          "boxes or pictures filled across the column; a filled one means sliding"))
+    # slide symbols from the legend in other columns, by the column they are in
+    by_col = collections.defaultdict(lambda: ([], [], set()))
+    for m in pictures:
+        s = m.swatch
+        if s is None or s.group != "directional":
+            continue
+        mid = (m.a0 + m.a1) / 2
+        t = next((t for t in tracks or [] if t["x0"] <= mid <= t["x1"]), None)
+        if t is not None and "directional" in t["keys"]:
+            continue                                # read with its titled column above
+        slid, marked, names = by_col[t["title"] if t and t["title"] else "Intervals"]
+        name = s.label or s.term or ""
+        names.add(name)
+        on = bool(SLIDE_TERMS.search(s.term or "")) or bool(SLIDE_TERMS.search(name))
+        (slid if on else marked).append((m.d0, m.d1))
+    for col, (slid, marked, names) in by_col.items():
+        if slid:
+            found.append((col, "Intervals", slid, marked, "slide symbols (%s)" % ", ".join(sorted(names))))
+    if not found:
+        return None
+    runs = [(_runs(f[2]), f) for f in found]
+    runs.sort(key=lambda r: -sum(b - a for a, b in r[0]))
+    ivs, (col, cat, slid, marked, how) = runs[0]
+    every = ivs + [(a, b) for a, b in marked]
+    first, last = max(top, min(a for a, _ in every)), min(bottom, max(b for _, b in every))
+    n = int(math.floor((bottom - top) / step + 1e-6)) + 1
+    values = []
+    for i in range(n):
+        d = top + i * step
+        if d + 1e-6 < first or d >= last - 1e-6:
+            values.append(None)
+            continue
+        mid = d + step / 2                          # a value holds from its depth down to the next
+        values.append(1 if any(a <= mid < b for a, b in ivs) else 0)
+    ivs = [(max(a, top), min(b, bottom)) for a, b in ivs if b > top and a < bottom]
+    return {"column": col, "category": cat, "how": how, "step_m": step,
+            "first_m": round(first, 3), "last_m": round(last, 3),
+            "slide_m": round(sum(b - a for a, b in ivs), 3),
+            "intervals": [{"top_m": round(a, 3), "base_m": round(b, 3)} for a, b in ivs],
+            "values": values, "other_columns": [r[1][0] for r in runs[1:]]}
 
 
 # ---------------------------------------------------------------- curves
@@ -2835,7 +3358,7 @@ NUMERIC = re.compile(r"^[-+]?\d+(\.\d+)?$")
 
 # ---------------------------------------------------------------- reading
 
-PARTS = ("header", "text", "rocks", "symbols", "intervals", "curves", "tracks")
+PARTS = ("header", "text", "rocks", "symbols", "intervals", "curves", "tracks", "slide")
 ONE_PAGE_PAD_M = 50.0      # a one-page printout's strip reaches this far past its depth labels
 
 
@@ -2895,23 +3418,58 @@ def read(pdf, parts=None, library=None):
         out["text"] = read_text(doc, pages)
     if "descriptions" in parts:
         out["descriptions"] = read_descriptions(doc, pages, top, bottom)
-    sw = legend_of(doc, pages) if parts & {"rocks", "symbols", "intervals", "tracks"} else []
+    sw = legend_of(doc, pages) if parts & {"rocks", "symbols", "intervals", "tracks", "slide"} else []
+    tracks = read_tracks(doc, pages, info.get("lines_pt") or [], sw, row=row) \
+        if parts & {"tracks", "slide", "rocks"} else []
     if "tracks" in parts:
-        out["tracks"] = read_tracks(doc, pages, info.get("lines_pt") or [], sw, row=row)
-    if parts & {"rocks", "symbols", "intervals"}:
+        out["tracks"] = tracks
+    if parts & {"rocks", "symbols", "intervals", "slide"}:
         if isinstance(library, str):
             import json
             with open(library, encoding="utf-8") as f:
                 library = json.load(f)
         lib = L.Library(sw, doc, shelf=library)
         out["legend"] = [s.as_dict() for s in lib.swatches]
-        tiles, symbols, unknown = read_pictures(doc, pages, lib)
+        seen = []
+        tiles, symbols, unknown = read_pictures(doc, pages, lib, seen)
         if "rocks" in parts:
-            out["rocks"] = rocks_from_tiles(tiles)
+            # a horizontal log: the bed under the hole's path; otherwise (and
+            # where the path finds no picture) the rock drawn widest
+            sec = section_track(tracks)
+            path = read_path(doc, pages, sec, top, bottom) if sec else None
+            # Two ways WellSight draws the rock along a lateral, told apart by
+            # how it draws the path. With the path as its thickest line, the
+            # band along the hole shows the one bed the hole is in, so the
+            # rock is the one showing under the path. With stations printed
+            # along a thin path, the band shows the sample's rocks side by
+            # side by their share, so the rock is the one filling most of the
+            # band. (Checked on 11 laterals against their own files' rock.)
+            if path and path["how"] == "line":
+                rocks = rocks_from_path(tiles, path, sec, shown=Shown(doc, pages))
+            elif path:
+                rocks = rocks_from_path(tiles, path, sec, band_pt=BAND_PT)
+            else:
+                rocks = []
+            if rocks:
+                out["rocks"] = rocks
+                out["rocks_from"] = ("the rock filling most of the band along the hole's path (path from %d printed "
+                                     "stations on the section's TVD scale)" % path["stations"]) if path["how"] == "stations" \
+                    else "the bed showing under the hole's path in the cross-section (the path drawn as its thickest line)"
+                out["path"] = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in path.items() if k != "at"}
+            else:
+                out["rocks"] = rocks_from_tiles(tiles)
+                out["rocks_from"] = "the rock drawn widest at each depth"
+                if sec:
+                    out["notes"].append("The cross-section's path could not be found, so its rock is the one "
+                                        "drawn widest at each depth, which can be a bed beside the hole.")
         if "intervals" in parts:
             out["intervals"] = intervals_from_tiles(tiles)
         if "symbols" in parts:
             out["symbols"] = symbols
+        if "slide" in parts:
+            # the slide / rotate column: the SLIDE curve's record, as the
+            # converter keeps it for a log file
+            out["slide"] = read_slide(doc, pages, tracks, seen, out["depth"]["top"], out["depth"]["bottom"])
         if not sw:
             out["notes"].append("no legend found" + (": the pictures on the log cannot be named"
                                                      if not lib.shelf else ""))

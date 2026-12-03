@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wellsight as ws  # noqa: E402
 
 EXTS = ('.sl6', '.slg', '.hl6', '.hlg')
-TOOL = 'wellsight-convert 1.4'
+TOOL = 'wellsight-convert 1.5'
 _ASCII = str.maketrans({'°': ' deg', '±': '+/-', 'µ': 'u', '’': "'", '‘': "'",
                         '“': '"', '”': '"', '–': '-', '—': '-', ' ': ' '})
 
@@ -87,7 +87,36 @@ def lith_curves(log, lith):
                           'units': '%', 'source_mnemonic': '% Lithology', 'step': pc['step_m'], 'samples': len(vals), 'pad': 0,
                           'values': vals, 'nonnull': sum(1 for v in vals if v), 'first_depth': log['top'], 'offset': -2 - k,
                           'description': 'PERCENT %s (%s) FROM %% LITHOLOGY COLUMN' % (code, ws.ROCK_NAMES.get(code.upper(), code))})
+    sl = lith.get('slide')
+    if sl:
+        extra.append(slide_curve(log, sl))
     return extra, intervals
+
+
+def slide_curve(log, sl):
+    """SLIDE curve: 1 = sliding (oriented drilling), 0 = rotating, null outside the marked range of the slide column."""
+    vals = [None if v is None else float(v) for v in sl['values']]
+    return {'mnem': 'SLIDE', 'name': 'Slide', 'units': '', 'source_mnemonic': sl['column'], 'step': sl['step_m'],
+            'samples': len(vals), 'pad': 0, 'values': vals, 'nonnull': sum(1 for v in vals if v is not None),
+            'first_depth': log['top'], 'offset': -100, 'slide': sl,
+            'description': 'SLIDE 1 = SLIDING (ORIENTED), 0 = ROTATING (from the %s column, step %g m)' % (sl['column'], sl['step_m'])}
+
+
+def fit_held(c, cs):
+    """A SLIDE mark holds over its whole interval, so when its step does not nest with the other curves' regular step
+    (0.5 m marks, 0.2 m curves) repeat each mark at that finer step. The LAS then keeps one regular step."""
+    ints = [int(round(x['step'] * 10000)) for x in cs if x is not c]
+    si = int(round(c['step'] * 10000))
+    if not ints:
+        return c
+    fin = min(ints)
+    if any(x % fin for x in ints) or si % fin == 0:
+        return c
+    n = -(-c['samples'] * si // fin)
+    vals = [c['values'][k * fin // si] for k in range(n)]
+    out = dict(c, step=fin / 10000.0, samples=n, values=vals, nonnull=sum(1 for v in vals if v is not None))
+    out['description'] = c['description'].replace('step %g m)' % c['step'], 'marked every %g m, repeated every %g m)' % (c['step'], fin / 10000.0))
+    return out
 
 
 def build_table(log, extra=()):
@@ -96,6 +125,7 @@ def build_table(log, extra=()):
     cs += [c for c in extra if c['nonnull']]
     if not cs:
         return None, [], []
+    cs = [fit_held(c, cs) if c.get('mnem') == 'SLIDE' else c for c in cs]
     ints = [int(round(c['step'] * 10000)) for c in cs]
     g = reduce(math.gcd, ints)
     start = min(c['first_depth'] for c in cs)
@@ -144,6 +174,12 @@ def depth_format(table):
     grid, step = table
     dec = _DEC.get(id(grid)) or max([1, _decimals(step)] + [_decimals(d) for d in grid])
     return '%.' + str(min(dec, 4)) + 'f'
+
+
+def slide_note(sl):
+    return ('SLIDE: 1 = sliding (oriented drilling), 0 = rotating, from the log\'s "%s" column (%s). A value holds from its '
+            'depth down to the next SLIDE sample. Null above %g m and below %g m, where the column has no marks.'
+            % (sl['column'], sl['how'], sl['first_m'], sl['last_m']))
 
 
 def write_las(path, log, rel, sha1, table, cols, meta, notes=None):
@@ -209,6 +245,9 @@ def write_las(path, log, rel, sha1, table, cols, meta, notes=None):
         w(' LITH codes: ' + '; '.join('%d=%s' % (k, ascii_line(v)) for k, v in sorted(lt[0]['code_table'].items())) + '\n')
     if any(c.get('mnem', '').startswith('PCT_') for mn, c in meta):
         w(' PCT_ curves: percent of each rock in the % lithology column (10 % cells).\n')
+    sc = [c for mn, c in meta if c.get('mnem') == 'SLIDE']
+    if sc:
+        w(' ' + ascii_line(slide_note(sc[0]['slide'])) + '\n')
     w('~A  DEPT ' + ' '.join(mn for mn, _ in meta) + '\n')
     for r, d in enumerate(grid):
         w(df % d)
@@ -320,6 +359,7 @@ def convert_one(args):
                 'symbols_used': used_ids,
                 'columns': lith.get('columns'),
                 'other_symbol_columns': lith.get('symbol_columns'),
+                'slide': ({k: v for k, v in lith['slide'].items() if k != 'values'} if lith.get('slide') else None),
                 'survey': sv,
                 'survey_source': lith.get('survey_source'),
                 'md_tvd_points_from_text': lith.get('md_tvd_points_from_text'),
@@ -331,7 +371,8 @@ def convert_one(args):
                                     'MD/TVD values stated in the log text are listed in md_tvd_points_from_text; they are too sparse '
                                     'to place the bit in the cross-section (tested: no better than guessing).')
         row.update(lith_source=(lith.get('along_hole') or {}).get('source', '') if lith else '',
-                   lith_intervals=len(lith_iv), survey_stations=len(sv), accessories=len(acc))
+                   lith_intervals=len(lith_iv), survey_stations=len(sv), accessories=len(acc),
+                   slide_m=(lith.get('slide') or {}).get('slide_m', ''), slide_column=(lith.get('slide') or {}).get('column', ''))
         doc = {
             'tool': TOOL, 'source': {'file': rel, 'sha1': sha1, 'bytes': len(raw), 'container': log['container'],
                                      'app': log['app'], 'version': log['version'], 'inflated_bytes': log['inflated_bytes']},
@@ -377,7 +418,7 @@ def convert_one(args):
 
 FIELDS = ['file', 'status', 'reason', 'duplicate_of', 'app', 'version', 'container', 'header_source', 'depth_axis', 'depth_axis_basis', 'well_name', 'licence',
           'well_id', 'location', 'operator', 'log_top', 'log_bottom', 'las_start', 'las_stop', 'las_step', 'las_rows', 'curves',
-          'curve_list', 'annotations', 'lith_source', 'lith_intervals', 'survey_stations', 'accessories', 'warnings', 'outputs', 'size', 'sha1', 'seconds']
+          'curve_list', 'annotations', 'lith_source', 'lith_intervals', 'survey_stations', 'accessories', 'slide_m', 'slide_column', 'warnings', 'outputs', 'size', 'sha1', 'seconds']
 
 
 def main():
@@ -425,6 +466,7 @@ def main():
     summary = {'tool': TOOL, 'source_root': a.src, 'files': len(rows), 'status': dict(st),
                'curves': sum(int(r.get('curves') or 0) for r in rows),
                'annotations': sum(int(r.get('annotations') or 0) for r in rows),
+               'slide_logs': sum(1 for r in rows if r.get('slide_m') not in (None, '')),
                'seconds': round(time.time() - t0, 1)}
     with open(os.path.join(a.out, 'summary.json'), 'w') as f:
         json.dump(summary, f, indent=1)

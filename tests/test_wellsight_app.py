@@ -91,6 +91,14 @@ class Read(unittest.TestCase):
                             if 0 <= k < p["rows"] and abs(p["depth0"] + k * p["step"] - r["depth0"] - i * r["step"]) < 1e-6:
                                 self.assertEqual(c["values"][k], v, name)
             self.assertIn(p["axis"], ("MD", "TVD"))
+            # where the log marks its slides, Save LAS writes the converter's SLIDE curve
+            ct = files.get(name + wa.CURVE_LAS, b"").decode("ascii", "replace")
+            if p["slide"]:
+                self.assertNotIn("values", p["slide"])
+                self.assertIn(" SLIDE.", ct, name)
+                self.assertIn("SLIDE: 1 = sliding (oriented drilling), 0 = rotating", ct, name)
+            else:
+                self.assertNotIn(" SLIDE.", ct, name)
             # rock types, accessories and other symbols, read into one vocabulary
             a = p["analysis"]
             self.assertEqual(a["symbols"], len(p["symbols"]), name)

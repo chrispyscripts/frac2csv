@@ -18,6 +18,10 @@ Cases are chosen by kind of log, from logs the PDF reader was not tuned on
   long           20 or more pages of log
   control        any log, at random
 
+--all SLG (or HLG) runs every keyed log of that kind that has a printout,
+dev set too, each under the first kind above it fits: a sweep of the whole
+drive rather than a batch of cases.
+
 --exclude names an earlier batch's cases.csv, so a new batch (another
 --seed) is logs no batch has seen. --cases runs an earlier batch's
 cases.csv again as it is (the same logs, under the same kinds): a run of a
@@ -29,6 +33,8 @@ decode_pdf + save writes OUT/las/pdf/<name>.from-printout.las, and
 las_compare.compare marks one against the other, each difference as a
 share of the curve's printed scale width (from the answer key), with its
 cause. OUT gets cases.csv, curves.csv (one row per source curve), logs.csv,
+slides.csv (each log whose source or printout marks slides: the SLIDE
+curves marked against each other, las_compare.compare_slide),
 results.json and summary.json. The LAS files and the tables hold well names:
 OUT stays out of the repository.
 """
@@ -108,6 +114,20 @@ def choose(keys, per, seed, jobs, exclude=()):
     return picked, len(feats)
 
 
+def every(keys, kind, jobs):
+    """every keyed log of one kind with a printout, under the first
+    category it fits (control when none)"""
+    import mudlog_pdf_read as R
+    todo = [p for p, rel in R.keys_under(keys) if rel.split("/")[0] == kind]
+    out = []
+    with ProcessPoolExecutor(jobs) as ex:
+        for f in ex.map(features, todo, chunksize=32):
+            if f and f["printout"]:
+                cat = next((c for c in CATS[:-1] if category_test(c, f)), "control")
+                out.append(dict(f, category=cat))
+    return out, len(todo)
+
+
 def _keep(folder, _dest):
     return folder, ""
 
@@ -153,11 +173,33 @@ def run_case(args):
         cmp = C.compare(S, P, scales)
         for c in cmp["curves"]:
             c["printed"] = printed.get(C._norm(c["name"]))
+        res["slide"] = C.compare_slide(S, P)
         res.update(status="ok", compare=cmp, seconds_source=round(t1 - t0, 2), seconds_pdf=round(t2 - t1, 2),
                    source_las=s["written"][0], pdf_las=p["written"][0])
         return res
     except Exception as e:  # noqa: BLE001 - one bad case must not stop the run
         return dict(res, status="error %s: %s" % (type(e).__name__, e))
+
+
+def slide_summary(sl):
+    """the SLIDE marks over every log that has them on either side"""
+    both = [x for x in sl if x["source"] and x["pdf"]]
+    s_m = sum(x["source_m"] for x in both)
+    p_m = sum(x["pdf_m"] for x in both)
+    b_m = sum(x["both_m"] for x in both)
+    n = sum(x["n"] for x in both)
+    edges = sum(x["edges"] for x in both)
+    return {"logs_source": sum(1 for x in sl if x["source"]), "logs_pdf": sum(1 for x in sl if x["pdf"]),
+            "logs_both": len(both),
+            "source_only": sum(1 for x in sl if x["source"] and not x["pdf"]),
+            "pdf_only": sum(1 for x in sl if x["pdf"] and not x["source"]),
+            "pdf_only_m": round(sum(x.get("pdf_m") or 0 for x in sl if x["pdf"] and not x["source"]), 1),
+            "agree": round(sum(x["agree"] * x["n"] for x in both if x["n"]) / n, 4) if n else None,
+            "source_m": round(s_m, 1), "pdf_m": round(p_m, 1),
+            "recall": round(b_m / s_m, 4) if s_m else None, "precision": round(b_m / p_m, 4) if p_m else None,
+            "edges": edges,
+            "edges_near": round(sum(x["edges_near"] * x["edges"] for x in both if x["edges"]) / edges, 4)
+            if edges else None}
 
 
 def pct(x):
@@ -175,6 +217,7 @@ def main(argv=None):
     ap.add_argument("--exclude", action="append", default=[],
                     help="a cases.csv of an earlier batch: its logs are not chosen again (repeatable)")
     ap.add_argument("--cases", help="an earlier batch's cases.csv, run again as it is (no choosing)")
+    ap.add_argument("--all", metavar="KIND", help="every keyed log of this kind (SLG or HLG) with a printout")
     a = ap.parse_args(argv)
     keys, root, out = (os.path.expanduser(x) for x in (a.keys, a.root, a.out))
     os.makedirs(out, exist_ok=True)
@@ -187,6 +230,8 @@ def main(argv=None):
         with open(os.path.expanduser(a.cases), newline="", encoding="utf-8") as f:
             cases = list(csv.DictReader(f))
         pool = len(cases)
+    elif a.all:
+        cases, pool = every(keys, a.all, a.jobs)
     else:
         cases, pool = choose(keys, a.per, a.seed, a.jobs, exclude)
     with open(os.path.join(out, "cases.csv"), "w", newline="", encoding="utf-8") as f:
@@ -236,6 +281,14 @@ def main(argv=None):
         w = csv.DictWriter(f, fieldnames=list(logs[0]))
         w.writeheader()
         w.writerows(logs)
+    sl_rows = [dict(log=r["log"], category=r["category"], **r["slide"]) for r in results if r.get("slide")]
+    if sl_rows:
+        fields = ["log", "category", "source", "pdf", "n", "agree", "source_m", "pdf_m", "both_m", "recall",
+                  "precision", "edges", "edges_near", "edge_m_median"]
+        with open(os.path.join(out, "slides.csv"), "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=fields)
+            w.writeheader()
+            w.writerows(sl_rows)
 
     # summary
     ok = [r for r in results if r["status"] == "ok"]
@@ -270,6 +323,7 @@ def main(argv=None):
                "header": {f: dict(collections.Counter(r["compare"]["header"][f] for r in ok))
                           for f in ("well name", "licence", "UWI", "location", "operator")},
                "extra_pdf_curves": sum(len(r["compare"]["extra"]) for r in ok),
+               "slide": slide_summary([r["slide"] for r in ok if r.get("slide")]),
                "seconds": round(time.time() - t0, 1)}
     with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1)

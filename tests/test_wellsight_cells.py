@@ -227,6 +227,18 @@ class SavedLas(unittest.TestCase):
         self.assertEqual(cols[-1], [1] * 6)
         self.assertEqual(cols[1], [0] * 6)
 
+    def test_the_content_note_with_the_slide_curve(self):
+        body = grid_bytes("Porosity", POROSITY, [(0,) * 7 + (1,), (0,) * 6 + (1, 1)])
+        log = {"top": 1000.0, "columns": ["Porosity"]}
+        meta = [("GR", {"units": "API", "description": "Gamma"})]
+        notes = ["Content: curve-track data and the SLIDE curve (1 = sliding, 0 = rotating) only "
+                 "(no lithology, text or survey)."]
+        _, _, _, notes = wa._with_cells(b"STRIP.LOG" + body, log, ([1000.0, 1000.5], 0.5), [[50.0, 60.0]],
+                                        meta, notes)
+        self.assertEqual(notes[0], "Content: curve-track data and the SLIDE curve (1 = sliding, 0 = rotating), "
+                                   "then the log's Porosity / Grain Size cells as curves "
+                                   "(no lithology, text or survey).")
+
     def test_a_log_without_cells_is_left_as_it_was(self):
         grid, cols = [1000.0, 1000.5], [[50.0, 60.0]]
         notes = ["Content: curve-track data only (no lithology, text or survey)."]

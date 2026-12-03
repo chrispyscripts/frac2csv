@@ -731,12 +731,61 @@ def lithology(b, top, bottom, app, annotations=None):
         if c.get('bar'):
             col['column'] = c['track'] or c['title']
             col['note'] = ('%g in wide track drawn with lithology fill; the printout shows a solid bar (in other logs this '
-                           'track is titled "Slide / Rotate"), not a rock mix, so it is not written as %% lithology'
-                           % c['track_width_in'])
+                           'track is titled "Slide / Rotate"), not a rock mix, so it is not written as %% lithology; '
+                           'it is the slide record (black = sliding) and is written as the SLIDE curve' % c['track_width_in'])
         others.append(col)
     out['symbol_columns'] = others
+    out['slide'] = slide_record(cols, top)
     out['_lith_symbols'] = lith_cat[1]
     return out
+
+
+_SLIDE_SYM = re.compile(r'SLID|ORIENT', re.I)
+
+
+def slide_record(cols, top):
+    """Slide (oriented, motor steering) vs rotating, from the column where the slides are marked.
+
+    Two ways a log marks slides: symbols named ORIENT SLIDE / SLIDE / SLIDE_Hz / Slide in an interval, event or action
+    column (the column may also hold CORE runs), or a narrow bar drawn with lithology fill in a "Slide / Rotate" track
+    (any filled cell = sliding). Values: 1 = sliding, 0 = not sliding, between the first and last marked sample of that
+    column; None outside it. When a log has more than one such column, the one with the most sliding samples is used."""
+    found = []
+    for c in cols:
+        if not c.get('registered') or c['cells'] > 10 or not any(any(r) for r in c['data']):
+            continue
+        names = {x: c['symbols'].get(x, ('',))[0] for row in c['data'] for x in row if x}
+        if c.get('bar'):
+            hit = {x for x, nm in names.items() if nm.upper() != 'BLANK'}
+            how = 'narrow bar drawn with lithology fill; a filled cell means sliding'
+        else:
+            hit = {x for x, nm in names.items() if _SLIDE_SYM.search(nm)}
+            how = 'slide symbols (%s)' % ', '.join(sorted({names[x] for x in hit}))
+        if not hit:
+            continue
+        marked = [i for i, row in enumerate(c['data']) if any(row)]
+        flags = [1 if any(x in hit for x in row) else 0 for row in c['data']]
+        found.append((sum(flags), c, how, marked[0], marked[-1], flags))
+    if not found:
+        return None
+    found.sort(key=lambda f: -f[0])
+    n_slide, c, how, i0, i1, flags = found[0]
+    step = c['step']
+    values = [flags[i] if i0 <= i <= i1 else None for i in range(len(flags))]
+    intervals, i = [], i0
+    while i <= i1:
+        if flags[i]:
+            j = i
+            while j + 1 <= i1 and flags[j + 1]:
+                j += 1
+            intervals.append({'top_m': round(top + i * step, 3), 'base_m': round(top + (j + 1) * step, 3)})
+            i = j + 1
+        else:
+            i += 1
+    return {'column': (c['track'] or c['title']) if c.get('bar') else c['title'], 'category': c['category'], 'how': how,
+            'step_m': step, 'first_m': round(top + i0 * step, 3), 'last_m': round(top + (i1 + 1) * step, 3),
+            'slide_m': round(n_slide * step, 3), 'intervals': intervals, 'values': values,
+            'other_columns': [f[1]['title'] for f in found[1:]]}
 
 
 def accessories(b, cats, top, bottom):

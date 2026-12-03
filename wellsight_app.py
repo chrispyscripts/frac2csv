@@ -14,8 +14,11 @@ own outputs, written only when the user saves:
   <file>.curve-track.las     the curve track only, on one regular step: the
                              finest any of its curves is recorded at, so no
                              reading is thinned out (what Save LAS writes);
-                             with the log's Porosity and Grain Size cells as
-                             curves after them (wellsight_cells.py)
+                             the SLIDE curve (1 = sliding, 0 = rotating) when
+                             the log marks its slides, as the converter's
+                             export writes it; and the log's Porosity and
+                             Grain Size cells as curves after them
+                             (wellsight_cells.py)
   <file>.csv / .json         the same table, and everything else in the file
   <file>.lithology.csv, .survey.csv, .accessories.csv, .picture-N.png
                              where the log has them
@@ -30,6 +33,7 @@ Standard library only, like the converter.
 import hashlib
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -143,14 +147,16 @@ def _convert(data, name, las_step=STEP):
 
 
 def _curve_track_las(data, name, las_step, path):
-    """The LAS Save writes: the converter's curve-track export (export_las
-    "curves", the same file it writes), with the log's Porosity and Grain
-    Size cells as curves after the curves, on the same depths, the depth
-    range stretched to take in every filled row. None when the log has no
-    curve track to write."""
+    """The LAS Save writes: the converter's curve-track export with its
+    SLIDE curve (export_las "curves,slide", the same file it writes: SLIDE
+    1 = sliding, 0 = rotating, null outside the marked range of the column
+    where the log marks its slides, and the converter's note on it), with
+    the log's Porosity and Grain Size cells as curves after the curves, on
+    the same depths, the depth range stretched to take in every filled row.
+    None when the log has neither a curve track nor slides to write."""
     try:
         log = ws.read_log(data)
-        res = el.export_curves(log, las_step)
+        res = el.export_parts(log, las_step, ["curves", "slide"])
     except Exception:  # noqa: BLE001 -- as export_one: no file, the rest still saved
         return None
     if not res:
@@ -200,9 +206,11 @@ def _with_cells(data, log, table, cols, meta, notes):
         cols.append(vals)
     notes = list(notes)
     if curves:
-        notes = [x.replace("Content: curve-track data only (no lithology, text or survey).",
-                           "Content: curve-track data, then the log's Porosity / Grain Size cells as curves "
-                           "(no lithology, text or survey).") for x in notes]
+        # "Content: curve-track data [and the SLIDE curve ...] only (no
+        # lithology, text or survey)." -> the cells named after them
+        notes = [re.sub(r"^Content: (.*) only \(no lithology, text or survey\)\.$",
+                        r"Content: \1, then the log's Porosity / Grain Size cells as curves "
+                        r"(no lithology, text or survey).", x) for x in notes]
         notes.append("Cell curves (%s): read from the log's own cells; each depth holds the cell row it is in. "
                      "See each curve's description." % ", ".join(c[0] for c in curves))
     notes += left_out
@@ -236,7 +244,7 @@ def _payload(log, data, name, files):
     h = log["header"] or {}
     axis, basis = ws.decide_axis(log.get("axis_votes") or (0, 0), name)
     curves = []
-    exp = el.export_curves(log, STEP) if log["top"] is not None else None
+    exp = el.export_parts(log, STEP, ["curves"]) if log["top"] is not None else None
     # each curve's printed scale and where the printout wraps it
     # (wellsight_scales): the readings are the file's, the printout's line
     # can be a scale width away from them
@@ -321,6 +329,9 @@ def _payload(log, data, name, files):
         "axis": axis, "axis_basis": basis,
         "step": STEP, "depth0": depth0, "rows": nrows,
         "curves": curves, "lithology": lith_iv,
+        # where the log marks its slides: the SLIDE curve's record, as the
+        # converter's JSON holds it (its values are in the saved LAS)
+        "slide": ({k: v for k, v in lith["slide"].items() if k != "values"} if lith.get("slide") else None),
         "rocks": rocks, "percent": percent,
         "symbols": [{k: v for k, v in s_.items() if k != "category"} for s_ in symbols],
         "symbolIntervals": sym_iv, "analysis": analysis,

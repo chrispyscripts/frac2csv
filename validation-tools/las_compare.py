@@ -26,6 +26,9 @@ to the first of these that fits:
                EDGE_M of the depth: a steep line read a little high or low
   other        none of these
 
+SLIDE (1 = sliding, 0 = rotating, from the log's slide / rotate column) is
+no curve on a scale: compare leaves it out and compare_slide marks it.
+
 Standard library only (log_vocab for curve names).
 """
 import collections
@@ -45,6 +48,8 @@ EDGE_M = 0.25       # ... within this many metres: a steep stretch
 LAGS = [round(0.05 * k, 2) for k in range(-10, 11)]    # depth shifts tried, m
 
 CAUSES = ("past_twice", "wrap", "missing", "steep", "other")
+MARKS = {"SLIDE"}   # 1 / 0 marks, not curves on a scale (compare_slide)
+EDGE_NEAR = 0.25    # m: a slide's edge read within this of the source's agrees
 
 
 def read_las(text):
@@ -250,6 +255,8 @@ def compare(src, pdf, scales_by_name=None):
     """{curves: [{source, pdf, name, ...compare_curve}], extra: [pdf curves
     not in the source], header: {field: same|different|missing}, depth:
     {source: (strt, stop, step), pdf: (...)}}"""
+    src = dict(src, curves=[c for c in src["curves"] if c[0].upper() not in MARKS])
+    pdf = dict(pdf, curves=[c for c in pdf["curves"] if c[0].upper() not in MARKS])
     pairs, extra = pair_curves(src, pdf)
     names = {m: _name(d, m) for m, _u, d in src["curves"]}
     scale = lambda mn: (scales_by_name or {}).get(_norm(names[mn]))
@@ -290,3 +297,63 @@ def compare(src, pdf, scales_by_name=None):
     rng = lambda L: (L["depth"][0], L["depth"][-1], L["step"]) if L["depth"] else None
     return {"curves": out, "extra": [_name(d, m) for m, _u, d in pdf["curves"] if m in extra],
             "header": head, "depth": {"source": rng(src), "pdf": rng(pdf)}}
+
+
+def _runs(las, mn):
+    """the stretches a 1 / 0 mark curve holds 1: [(top, base)], each
+    sample holding from its depth down to the next"""
+    dep, st, vals = las["depth"], las["step"], las["data"].get(mn) or []
+    out = []
+    for d, v in zip(dep, vals):
+        if v is not None and v >= 0.5:
+            if out and abs(out[-1][1] - d) < st / 2:
+                out[-1][1] = d + st
+            else:
+                out.append([d, d + st])
+    return [(a, b) for a, b in out]
+
+
+def compare_slide(src, pdf):
+    """The SLIDE marks of the two, None when neither has them:
+    {source, pdf: has it; n: source samples marked in both; agree: the
+    share of those the two mark alike; source_m, pdf_m: metres sliding;
+    both_m: sliding in both (on the source's samples); recall = both_m /
+    source_m, precision = both_m / pdf_m (inside the source's marked
+    range); edges: the source's slide edges, edges_near: the share of them
+    with a PDF edge within EDGE_NEAR m, edge_m_median}"""
+    has = lambda L: any(c[0].upper() == "SLIDE" for c in L["curves"])
+    hs, hp = has(src), has(pdf)
+    if not hs and not hp:
+        return None
+    out = {"source": hs, "pdf": hp}
+    if not hs:
+        out["pdf_m"] = round(sum(b - a for a, b in _runs(pdf, "SLIDE")), 2)
+        return out
+    st = src["step"]
+    sv = src["data"]["SLIDE"]
+    n = agree = 0
+    s_m = p_m = both = 0.0
+    for d, v in zip(src["depth"], sv):
+        if v is None:
+            continue
+        w = _at(pdf, "SLIDE", d + st / 2) if hp else None      # the middle of the interval it holds
+        s_m += st * (v >= 0.5)
+        if w is None:
+            continue
+        n += 1
+        agree += (v >= 0.5) == (w >= 0.5)
+        p_m += st * (w >= 0.5)
+        both += st * (v >= 0.5 and w >= 0.5)
+    sr = _runs(src, "SLIDE")
+    pe = sorted(x for a, b in (_runs(pdf, "SLIDE") if hp else []) for x in (a, b))
+    dist = []
+    for a, b in sr:
+        for x in (a, b):
+            dist.append(min((abs(x - y) for y in pe), default=99.0))
+    dist.sort()
+    out.update(n=n, agree=round(agree / n, 4) if n else None, source_m=round(s_m, 2),
+               pdf_m=round(p_m, 2), both_m=round(both, 2),
+               recall=round(both / s_m, 4) if s_m else None, precision=round(both / p_m, 4) if p_m else None,
+               edges=len(dist), edges_near=round(sum(1 for x in dist if x <= EDGE_NEAR) / len(dist), 4) if dist else None,
+               edge_m_median=dist[len(dist) // 2] if dist else None)
+    return out

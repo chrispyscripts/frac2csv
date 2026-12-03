@@ -5,11 +5,13 @@ These three files are wellsight-convert's decoder and LAS writers, copied
 
 | File | From | sha1 when copied |
 |---|---|---|
-| `wellsight.py` | wellsight-convert (`TOOL = 'wellsight-convert 1.4'`) | 51ab467f811630d1fe4b7c4510e1165d9b438896 |
-| `convert.py` | same | 0fc0cf72fadcb909d9c9a073e684335117f24b53 |
-| `export_las.py` | `export_las 1.0` | 3a338d9e694eb34c31f7b5f51ff30485ae4f374b |
+| `wellsight.py` | wellsight-convert (`TOOL = 'wellsight-convert 1.5'`) | 8e16b1165b98fee215b943d683b49624e3d5abea |
+| `convert.py` | same | 9a35367bf8fd135b5f8f50cdfce5e7cc64bb7c04 |
+| `export_las.py` | `export_las 1.1` | 9d61a09a9f897902550356bda0d56b7d3af67f7d |
 
-Copied 2026-11-12 from `~/Documents/Chris Vault/wellsight-convert/`.
+Copied 2026-11-12 from `~/Documents/Chris Vault/wellsight-convert/`; copied again
+2026-12-01 for 1.5, which adds the SLIDE curve (1 = sliding, 0 = rotating) from
+the column where the log marks its slides.
 
 They are standard library only, and they import each other as top-level
 modules (`import wellsight`, `import convert`). `wellsight_app.py` puts this

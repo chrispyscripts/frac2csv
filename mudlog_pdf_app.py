@@ -30,6 +30,11 @@ import pdf_legend as L
 import wellsight_descriptions as wdesc
 import wellsight_symbols as wsym
 
+_VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wellsight_convert")
+if _VENDOR not in sys.path:
+    sys.path.insert(0, _VENDOR)
+import convert as WC    # noqa: E402 -- the converter's SLIDE note, word for word
+
 STEP = 0.2              # the Lab's grid, as wellsight_app's
 PAGES = 8               # pages looked at to decide
 
@@ -236,11 +241,20 @@ def _notes(text, tracks, printout=None, curves=None):
     return res
 
 
+def slide_description(sl, step):
+    return ("SLIDE 1 = SLIDING (ORIENTED), 0 = ROTATING (from the %s column, read off the printout every %g m)"
+            % (sl["column"], step))
+
+
 def _las(name, reading, curves, header):
-    """LAS 2.0 of the curves as read, on the reading's own 0.1 m grid"""
+    """LAS 2.0 of the curves as read, on the reading's own 0.1 m grid, and
+    the SLIDE curve after them where the printout marks its slides, written
+    as the converter writes a log file's (1 = sliding, 0 = rotating, null
+    outside the column's marks; its note under ~Other)"""
     cs = [c for c in reading.get("curves") or []]
     top, step = reading["depth"]["top"], M.STEP
-    n = max((len(c["values"]) for c in cs), default=0)
+    sl = reading.get("slide")
+    n = max([len(c["values"]) for c in cs] + [len(sl["values"]) if sl else 0])
     lines = ["~Version", " VERS.   2.0 : CWLS LOG ASCII STANDARD - VERSION 2.0",
              " WRAP.    NO : ONE LINE PER DEPTH STEP", "~Well"]
     bottom = top + (n - 1) * step if n else top
@@ -257,17 +271,25 @@ def _las(name, reading, curves, header):
     for c, pc in zip(cs, curves):
         unit = re.sub(r"\s+", "", c.get("units") or "")
         lines.append(" %-6s.%-6s : %s" % (pc["mnemonic"], unit, c["name"]))
+    if sl:
+        lines.append(" %-6s.%-6s : %s" % ("SLIDE", "", WC.ascii_line(slide_description(sl, step))))
     lines.append("~Parameter")
     for c, pc in zip(cs, curves):
         for d, left, right in c.get("scale") or []:
             lines.append(" %-6s.     %s..%s : printed scale of %s from %.2f m" % (
                 pc["mnemonic"][:6], left, right, c["name"], d))
-    lines.append("~ASCII DEPT " + " ".join(pc["mnemonic"] for pc in curves))
+    if sl:
+        lines.append("~Other")
+        lines.append(" " + WC.ascii_line(WC.slide_note(sl)))
+    lines.append("~ASCII DEPT " + " ".join([pc["mnemonic"] for pc in curves] + (["SLIDE"] if sl else [])))
     for i in range(n):
         row = ["%.4f" % (top + i * step)]
         for c in cs:
             v = c["values"][i] if i < len(c["values"]) else None
             row.append("-999.25" if v is None or not math.isfinite(v) else "%.4f" % v)
+        if sl:
+            v = sl["values"][i] if i < len(sl["values"]) else None
+            row.append("-999.25" if v is None else str(int(v)))
         lines.append(" ".join(row))
     return ("\n".join(lines) + "\n").encode()
 
@@ -315,10 +337,19 @@ def read(pdf, filename, library=None):
         symbols.append({"depth": s["depth"], "group": s["group"], "term": s["term"], "name": n, "rank": rank,
                         "raw": s["term"], "category": s["group"]})
     sym_iv = []
+    sl = r.get("slide")
     for iv in r.get("intervals") or []:
+        if sl and iv["group"] == "directional":
+            continue                                # the slide record's runs below stand for them
         n, rank = _named(iv["group"], iv["term"])
         sym_iv.append({"top": iv["top"], "base": iv["base"], "group": iv["group"], "term": iv["term"], "name": n,
                        "rank": rank, "raw": iv["term"], "column": iv["group"]})
+    if sl:
+        # the slides the SLIDE curve marks, in the Lab's Slide / rotate row
+        n, rank = _named("directional", "slide")
+        sym_iv += [{"top": iv["top_m"], "base": iv["base_m"], "group": "directional", "term": "slide", "name": n,
+                    "rank": rank, "raw": "SLIDE", "column": sl["column"]} for iv in sl["intervals"]]
+        sym_iv.sort(key=lambda x: (x["top"], x["group"]))
     analysis = wsym.analyse(top, bottom, rocks, symbols, sym_iv, curves, depth0 if rows else None, STEP, None)
     notes = _notes(r.get("text"), r.get("tracks"), r.get("printout"), r.get("curves"))
     described = wdesc.read(notes, top, bottom)
@@ -357,6 +388,9 @@ def read(pdf, filename, library=None):
         "axis": "", "axis_basis": "the printout's depth labels",
         "step": STEP, "depth0": depth0, "rows": rows,
         "curves": curves, "lithology": lith,
+        # where the printout marks its slides: the SLIDE curve's record, as
+        # the converter's JSON holds it for a log file (values in the LAS)
+        "slide": ({k: v for k, v in sl.items() if k != "values"} if sl else None),
         "rocks": rocks, "percent": None,
         "symbols": [{k: v for k, v in s.items() if k != "category"} for s in symbols],
         "symbolIntervals": sym_iv, "analysis": analysis,
@@ -419,7 +453,8 @@ def main(argv=None):
                 f.write(body)
         p = out["payload"]
         print("%d/%d  %s: %s, %.0f-%.0f m -> %s" % (
-            i, len(pdfs), name, ", ".join(c["mnemonic"] for c in p["curves"]) or "no curves",
+            i, len(pdfs), name, ", ".join([c["mnemonic"] for c in p["curves"]] + (["SLIDE"] if p["slide"] else []))
+            or "no curves",
             p["top"], p["bottom"], ", ".join(sorted(files))))
         done += 1
     print("%d of %d printouts read" % (done, len(pdfs)))
