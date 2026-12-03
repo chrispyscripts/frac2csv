@@ -47,7 +47,7 @@ const isLocalWell = wa => /^SK/.test(String(wa || '')) || isDropWell(wa);
 const padUrl = id => (isDropPad(id) ? 'data/drop/pads/' : isSkPad(id) ? 'data/sk/pads/' : 'data/region/pads/') + encodeURIComponent(id) + '.json';
 const wellUrl = wa => (isDropWell(wa) ? 'data/drop/wells/' : /^SK/.test(String(wa || '')) ? 'data/sk/wells/' : 'data/wells/') + encodeURIComponent(wa) + '.json';
 // how a well is named: its BCER well authorisation, or a Saskatchewan licence
-const wellId = w => (w && w.licence ? 'Licence ' + w.licence : w && isDropWell(w.wa) ? (w.uwi || 'From your file') : 'WA ' + (w ? w.wa : '?'));
+const wellId = w => (w && w.licence ? 'Licence ' + w.licence + (w.prov === 'AB' ? ' (AB)' : '') : w && isDropWell(w.wa) ? (w.uwi || 'From your file') : 'WA ' + (w ? w.wa : '?'));
 
 // ---------- the types ----------
 // a curve type's name, unit and scale come from the set's index
@@ -230,11 +230,11 @@ function rocksIn(wells) {
 }
 // what a type is, for the key's foot
 function about(k) {
-  if (k === 'gamma') return 'Gamma ray: the BC wells’ LAS logs (BCER eLibrary), and the gamma curve of a Saskatchewan mud log.';
+  if (k === 'gamma') return 'Gamma ray: the BC wells’ LAS logs (BCER eLibrary), the gamma curve of a Saskatchewan mud log, and an Alberta well’s LAS logs.';
   if (k === 'rock') return 'Rock type: the mud log’s lithology column, the rock at each depth (a horizontal log’s from its cross-section where the well crosses it).';
   if (k === 'por') return 'Porosity: the mud log’s Porosity cells, where the bar ends (0–24 %, a cell every 3 %).';
   if (k === 'show') return 'Oil show: the mud log’s Oil Show symbols, dead to strong, each reaching down to the next sample.';
-  return def(k).t + ': the mud log’s curve, averaged every ' + ((SK && SK.bin_m) || 2) + ' m of MD; the scale spans every Saskatchewan log (P2–P98).';
+  return def(k).t + ': the well’s log curve, averaged every ' + ((SK && SK.bin_m) || 2) + ' m of MD; the scale spans every log in the local set (P2–P98).';
 }
 
 if (!document.getElementById('lg-style')) {

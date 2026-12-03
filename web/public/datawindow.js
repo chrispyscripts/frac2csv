@@ -32,7 +32,7 @@ const list = $('dw-list');
 const cards = [];          // {wa, label, name, el, ctl, live, m}
 const key = (wa, label) => String(wa) + ':' + (label == null ? '' : String(label));
 const fmt = (v, d = 0) => (v == null || !isFinite(v) ? '–' : Number(v).toLocaleString(undefined, { maximumFractionDigits: d }));
-const idOf = wa => (/^SK/.test(wa) ? 'Licence ' + wa.slice(2) : /^DR\d+-/.test(wa) ? 'from your file' : 'WA ' + wa);
+const idOf = wa => (/^SKAB/.test(wa) ? 'Licence ' + wa.slice(4) + ' (AB)' : /^SK/.test(wa) ? 'Licence ' + wa.slice(2) : /^DR\d+-/.test(wa) ? 'from your file' : 'WA ' + wa);
 
 // ---------- a card ----------
 function card(o) {

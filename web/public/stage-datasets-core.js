@@ -228,7 +228,7 @@ function buildModel(wa, file, row, gj, S) {
     // a Saskatchewan or dropped well: its mud log, through logs.js
     // where its log came from: a WellSight log, a printout read by the Lab, or (rock type) the geologist's written descriptions
     const L = row && row.logs, src = L && Array.isArray(L.src) ? L.src.filter(Boolean) : [];
-    const said = list => [...new Set(list.map(x => (x.log === 'printout' ? 'mud log, read off its printout' : x.log === 'descriptions' ? 'the written sample descriptions' : 'WellSight mud log')))].join(' and ') || 'WellSight mud log';
+    const said = list => [...new Set(list.map(x => (x.log === 'printout' ? 'mud log, read off its printout' : x.log === 'descriptions' ? 'the written sample descriptions' : x.log === 'las' ? 'LAS log' : 'WellSight mud log')))].join(' and ') || 'WellSight mud log';
     const from = said(src.filter(x => x.log !== 'descriptions')), fromRock = said(src.filter(x => x.lith).length ? src.filter(x => x.lith) : src);
     const kinds = L && S ? S.available([row]).map(t => t.k) : [];
     for (const k of kinds) {

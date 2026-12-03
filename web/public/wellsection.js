@@ -893,6 +893,7 @@ function logSource(src) {
   if (!kinds.size) return 'WellSight mud log';
   if ([...kinds].every(k => k === 'descriptions')) return 'rock type from its sample descriptions';
   if ([...kinds].every(k => k === 'printout' || k === 'descriptions')) return 'mud log read off its printout' + (kinds.has('descriptions') ? ', rock type from its descriptions' : '');
+  if ([...kinds].every(k => k === 'las')) return 'LAS logs';
   return 'WellSight mud log';
 }
 function header() {
@@ -909,7 +910,7 @@ function header() {
   const gb = document.querySelector('[data-color=gamma]');
   gb.disabled = !W.gamma && !W.logs;
   gb.textContent = SL && W.logs ? SL.def(logType()).short : 'Gamma';
-  gb.title = W.logs ? 'Colour the hole by its WellSight log: rock type, porosity, oil shows, gamma or a curve ([ and ] step through them)'
+  gb.title = W.logs ? ((W.logs.src || []).every(x => x.log === 'las') ? 'Colour the hole by its LAS logs: gamma or a curve ([ and ] step through them)' : 'Colour the hole by its WellSight log: rock type, porosity, oil shows, gamma or a curve ([ and ] step through them)')
     : W.gamma ? (W.gamma.estimated ? 'Gamma estimated from offset logs' : 'Gamma from this well’s LAS log') : 'No gamma log on file for this well';
   // a WellSight well has no frac charts or stage report
   $('ws-charts').hidden = !!W.logs && !W.stages.length; $('ws-report').hidden = !!W.logs && !W.stages.length;
