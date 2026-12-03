@@ -27,8 +27,10 @@ import os
 import re
 import statistics
 
-CSV_HEADER = ["UWI", "MD (m)", "Inc (deg)", "Azi (deg)", "TVD (m)", "N/S (m)",
-              "E/W (m)", "DLS (deg/30 m)", "VS (m)"]
+# The CSV holds the survey itself: UWI, MD, inclination, azimuth and TVD. N/S,
+# E/W, DLS and VS are shown in the window (and an approved survey carries them
+# to FracView) but are not written.
+CSV_HEADER = ["UWI", "MD (m)", "Inc (deg)", "Azi (deg)", "TVD (m)"]
 FT = 0.3048
 
 # a number as a survey table prints it: 1,234.56  -0.95  12  .5
@@ -681,17 +683,15 @@ def _r(v, nd):
 
 
 def to_csv(surveys):
-    """One CSV for one or more surveys: UWI, MD, Inc, Azi, TVD, N/S, E/W,
-    DLS, VS, units in the header."""
+    """One CSV for one or more surveys: UWI, MD, Inc, Azi, TVD, units in
+    the header."""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
     w.writerow(CSV_HEADER)
     for s in surveys:
         uwi = s.get("uwi") or os.path.splitext(s.get("file") or "")[0]
         for p in s["stations"]:
-            w.writerow([uwi, _r(p["md"], 2), _r(p["inc"], 2), _r(p["azi"], 2),
-                        _r(p["tvd"], 2), _r(p["ns"], 2), _r(p["ew"], 2), _r(p["dls"], 2),
-                        _r(p["vs"], 2)])
+            w.writerow([uwi, _r(p["md"], 2), _r(p["inc"], 2), _r(p["azi"], 2), _r(p["tvd"], 2)])
     return buf.getvalue()
 
 

@@ -104,9 +104,8 @@ class Tables(unittest.TestCase):
     def test_csv_out(self):
         s = st.read(b"MD,Inc,Azi\n0,0,0\n100,5,45\n", "100010200304W500.csv")
         lines = s["csv"].strip().split("\r\n")
-        self.assertEqual(lines[0], "UWI,MD (m),Inc (deg),Azi (deg),TVD (m),N/S (m),E/W (m),"
-                                   "DLS (deg/30 m),VS (m)")
-        self.assertEqual(lines[2].split(",")[:4], ["100010200304W500", "100.00", "5.00", "45.00"])
+        self.assertEqual(lines[0], "UWI,MD (m),Inc (deg),Azi (deg),TVD (m)", "the survey itself, nothing worked out from it")
+        self.assertEqual(lines[2].split(","), ["100010200304W500", "100.00", "5.00", "45.00", "99.87"])
         both = st.to_csv([s, s])
         self.assertEqual(both.count("UWI,MD"), 1)
         self.assertEqual(len(both.strip().split("\r\n")), 5)
