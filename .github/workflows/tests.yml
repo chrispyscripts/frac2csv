@@ -19,10 +19,12 @@ jobs:
 
       # Only what the pure tests import. They deliberately touch no PDFs, so
       # the suite stays fast and needs neither tesseract nor the corpus.
+      # pandas: FracView's stage-metrics engine (web/scripts) runs on it, and
+      # without it that test module skips instead of checking the engine.
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy pymupdf
+          pip install numpy pymupdf pandas
 
       - name: Run tests
         run: python -m unittest discover -s tests -v

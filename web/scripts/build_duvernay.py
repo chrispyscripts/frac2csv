@@ -858,7 +858,8 @@ def read_seconds(path):
     df = pd.read_csv(path, skiprows=[1], low_memory=False, dtype={head[0]: str, head[5]: str})
     df.columns = head[:len(df.columns)]
     for h, (k, f) in list(keys.items()):
-        v = pd.to_numeric(df[h], errors="coerce").to_numpy(float)
+        # a copy: pandas 3 (copy-on-write) hands back a read-only view of the column
+        v = pd.to_numeric(df[h], errors="coerce").to_numpy(float, copy=True)
         v[v <= NULL] = np.nan
         v = v * f
         fin = v[np.isfinite(v)]
