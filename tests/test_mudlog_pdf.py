@@ -410,6 +410,16 @@ class Legend(unittest.TestCase):
         for note in ("ROP 0-10", "Res 2-20", "Gamma 2-20"):
             self.assertIsNone(L._caption_name(note), note)
 
+    def test_a_pad_well_s_slot_heads_its_gamma(self):
+        # a pad's printout draws its neighbours' gammas beside its own, each
+        # captioned with the well's slot (made-up ones here)
+        self.assertEqual(L._caption_name("A07 Gamma (API)"), ("A07 Gamma", "API", "gamma"))
+        self.assertEqual(L._caption_name("K02P03 GR")[2], "gamma")
+        self.assertEqual(L._caption_name("Q04-1 Re-entry Gamma (API)")[2], "gamma")
+        self.assertEqual(L._caption_name("C1 Gas")[2], "methane")          # "C1" is a gas, not a slot
+        for note in ("A1 Something", "B2 notes here", "D1 Gamma 2-20", "Gamma 2-20"):
+            self.assertIsNone(L._caption_name(note), note)
+
     def test_a_curve_named_for_its_company_alone_is_a_caption(self):
         # "Weatherford" in green over its 0 and 150: a second gamma by the
         # company that ran it; the company in a note is not

@@ -85,6 +85,12 @@ class Curves(unittest.TestCase):
             got = self.c(raw)
             self.assertEqual((got["key"], got["qualifiers"]), (k, q), raw)
         self.assertEqual(self.c("NOV Total Gas")["source"], "nov")
+        for raw, k, q in [("Actual well Gamma", "gamma", ["actual"]), ("Gamma Btm", "gamma", ["down"]),
+                          ("Re-entry Gamma", "gamma", ["reentry"]), ("C3 Gas", "propane", []), ("MSE", "mse", []),
+                          ("Heavy HC", "heavy_gas", [])]:
+            got = self.c(raw)
+            self.assertEqual((got["key"], got["qualifiers"]), (k, q), raw)
+        self.assertEqual(self.c("Schlumber gamma")["source"], "schlumberger")
 
     def test_c2_propane_is_propane(self):
         # it reads like propane on the logs that use it: "C2" is the channel

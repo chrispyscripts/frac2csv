@@ -420,10 +420,20 @@ _QUALIFIERS = {"thru", "through", "casing", "cased", "open", "hole", "memory", "
 _PLACE = re.compile(r"(?:\d{2,3}/)?\d{1,2}(?:-\d{1,3}){1,3}(?:[Ww][1-6][Mm]?)?(?:/\d{2})?")
 
 
+# a pad well's slot heading a caption ("A07 Gamma", "K02P03 GR", "M11P02
+# Gamma", "Q04-1 Re-entry Gamma"): letters and digits, the well's name on
+# a pad's printout where its neighbours' gammas are drawn beside its own
+_SLOT = re.compile(r"(?:[A-Z]{1,2}\d{1,2}){1,2}(?:-\d{1,2})?|\d{1,2}[A-Z]\d{1,2}")
+
+
 def _place(word, first):
     """a word that is a well's location. An LSD and section alone ("3-36")
-    only heads a caption: after a name, two numbers are a range ("Res 2-20")"""
+    only heads a caption: after a name, two numbers are a range ("Res 2-20").
+    A pad well's slot ("A07", "K02P03") only heads one, and is no curve's own
+    name ("C1", "C3")"""
     w = word.strip("(),")
+    if first and _SLOT.fullmatch(w) and not V.curve(w)["key"]:
+        return True
     if not _PLACE.fullmatch(w):
         return False
     parts = re.split(r"[-/]", re.sub(r"[Ww][1-6][Mm]?$", "", w))

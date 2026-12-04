@@ -359,14 +359,20 @@ total_gas             | Total gas                    | units   = Total Gas, TG, 
 methane               | Methane (C1)                 | units   = Methane, C1, Meth, C1-Methane, Methane C1, Methane Gas, C1 Methane,
     Methene
     MG
+    C1 Gas
 ethane                | Ethane (C2)                  | units   = Ethane, C2, C2-Ethane, Ethane C2, C2 Ethane
+    C2 Gas
 # "C2-Propane" is propane: on the logs that use it, it reads 0.41 of methane,
 # as "Propane (C3)" does (0.39); the "C2" is the second gas channel
 propane               | Propane (C3)                 | units   = Propane, C3, Prop, C3-Propane, Propane C3, C2-Propane, C3 Propane
+    C3 Gas
 butane                | Butane (C4)                  | units   = Butane, C4, iC4, nC4, Butane C4, C4-Butane, C4 Butane
+    C4 Gas
 pentane               | Pentane (C5)                 | units   = Pentane, C5, iC5, nC5, Pentane C5, C5-Pentane, C5 Pentane
+    C5 Gas
 heavy_gas             | Heavy gas (C2+)              | units   = Heavy Gas, Heavies, Heaviest, Heavy Gases
     C4+C5
+    Heavy HC, Heavy Hydrocarbons
 co2                   | Carbon dioxide               | %       = CO2, Carbon Dioxide
 h2s                   | Hydrogen sulphide            | ppm     = H2S, Hydrogen Sulphide, Hydrogen Sulfide
 gas_ratio             | Gas ratio                    |         = Ratio, Gas Ratio, C1/C3, C1/C3 B Ratio, C3/(C1+C3)*100,
@@ -395,6 +401,8 @@ mud_viscosity         | Mud viscosity                | s/L     = Mud Visc, Mud V
 conductivity          | Conductivity                 | mS/m    = Conductivity, COND
 inclination           | Inclination                  | deg     = Inclination, Inc, INCL
 hole_size             | Hole size                    | mm      = Hole Size, Bit Size
+mse                   | Mechanical specific energy   | MPa     = MSE, Mechanical Specific Energy
+hexane                | Hexane (C6)                  | units   = Hexane, C6, C6 Gas
 neutron_porosity      | Neutron porosity             | %       = NPHI, Neutron Porosity, Neutron Por, Neut Por, NPOR, NPSS, NPRL, NPDL,
     PHIN, PHINSS, NPOR_SAN, Thermal Neutron Porosity, CNLS, CNSS, Neut. Por., Neutron
     NPRS
@@ -450,15 +458,18 @@ uptrack               | Up track                     = Uptrack, Up Track, U/T, U
 downtrack             | Down track                   = Downtrack, Down Track, D/T
 up                    | Up (azimuthal)               = Up, Top, HS, High Side
 down                  | Down (azimuthal)             = Down, Bottom, Bot, Low Side
+    Btm
 azimuthal             | Azimuthal                    = AZ, AZI, Azimuthal
 average               | Average                      = Average, Avg
 relog                 | Re-logged                    = Relog, Re-log, Relogged, Re-logged
 redrill               | Re-drilled                   = Re-drill, Redrill, Re-drilled
+reentry               | Re-entry                     = Re-entry, Reentry, Re-Entry
 dual                  | Dual detector                = DGR, Dual
 scaled                | Scaled                       = Scaled, Reduced Scale Factor
 original              | Original                     = Original, Old
 new                   | New                          = New
 actual                | Actual                       = Actual
+    Actual Well
 imported              | Imported                     = Import, Imported
 corrected             | Depth corrected              = Depth Corrected, Depth Adj, Depth Adjusted, Corrected
 offset                | Offset well                  = Offset
@@ -489,7 +500,7 @@ cathedral             | Cathedral                    = Cathedral
 tucker                | Tucker                       = Tucker
 enseco                | Enseco                       = Enseco
 baker                 | Baker Hughes                 = Baker, Baker Hughes
-schlumberger          | Schlumberger                 = Schlumberger, SLB
+schlumberger          | Schlumberger                 = Schlumberger, SLB, Schlumber
 ensign                | Ensign                       = Ensign
 halliburton           | Halliburton                  = Halliburton
 precision             | Precision                    = Precision
