@@ -97,6 +97,37 @@ class Curves(unittest.TestCase):
             got = self.c(raw)
             self.assertEqual((got["key"], got["qualifiers"]), (k, q), raw)
 
+    def test_tool_gammas_resistivities_and_drilling_pressures(self):
+        # names a sweep of the Alberta printouts found with no kind
+        for raw, k, q in [("AGR Top Gamma", "gamma", ["up"]), ("AGR Bottom", "gamma", ["down"]),
+                          ("PD GR Down", "gamma", ["down"]), ("PDGR Up", "gamma", ["up"]), ("Gamma Probe", "gamma", []),
+                          ("Gamma TQ", "gamma", []), ("Tool Memory GR", "gamma", ["memory"]), ("GRG4", "gamma", []),
+                          ("Injector Gamma", "gamma", ["injector"]), ("OH Gamma", "gamma", ["open_hole"]),
+                          ("Raw Gamma Actual Well", "gamma", ["raw", "actual"]), ("Logged Gamma", "gamma", []),
+                          ("ADR Shallow Avg.", "shallow_resistivity", ["average"]), ("ADR Top", "resistivity", ["up"]),
+                          ("AFR Deep", "deep_resistivity", []), ("EWR Medium", "medium_resistivity", []),
+                          ("RPD4-Phase Deep", "deep_resistivity", []), ("Resitivity Up", "resistivity", ["up"]),
+                          ("2MHz Shallow", "shallow_resistivity", ["frequency_2mhz"]),
+                          ("TORQ", "torque", []), ("Tq", "torque", []), ("Rotary Rate", "rpm", []), ("ROP2", "rop", []),
+                          ("Iso-C4", "butane", []), ("Nrm-C5", "pentane", []), ("Heavy", "heavy_gas", []),
+                          ("Character Ratio", "gas_ratio", []), ("Chromat TG", "total_gas", ["detector_chromatograph"]),
+                          ("Vertical Section", "vertical_section", []), ("PWD Annular EMW", "ecd", []),
+                          ("PWD Annular", "annular_pressure", []), ("PWD Internal", "bore_pressure", []),
+                          ("MPD C.P.", "mpd_pressure", []), ("Den. Corr.", "density_correction", [])]:
+            got = self.c(raw)
+            self.assertEqual((got["key"], got["qualifiers"]), (k, q), raw)
+        for raw, k, src in [("PGas - C2", "ethane", "pgas"), ("Pason Gas C1", "methane", "pason"),
+                            ("Total Gas Payfinder", "total_gas", "payfinder"), ("C - LAB Gas", "total_gas", "continental")]:
+            got = self.c(raw)
+            self.assertEqual((got["key"], got["source"]), (k, src), raw)
+
+    def test_a_unit_with_a_slash_after_the_name(self):
+        for raw, k, u in [("ROP min/m", "rop", "min/m"), ("ROP 2 M/HR", "rop", "m/h"), ("ROP (min/", "rop", "min/m")]:
+            got = self.c(raw)
+            self.assertEqual((got["key"], got["unit_hint"]), (k, u), raw)
+        # the last piece of a unit no curve is read in is not taken for one ("m3/min" is not "min")
+        self.assertIsNone(self.c("Pump Rate m3/min")["unit_hint"])
+
     def test_c2_propane_is_propane(self):
         # it reads like propane on the logs that use it: "C2" is the channel
         self.assertEqual(self.c("C2-Propane")["key"], "propane")

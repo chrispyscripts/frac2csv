@@ -350,42 +350,45 @@ gamma                 | Gamma ray                    | API     = Gamma, GR, Gamm
     GRGM, GRGC, GRC, GRCA, GRP, GR1AX, GR1AFX, GR2AFM, GRAFM, GRSG, GSGR, G-GR, GR_CAL
     GGRM, Gamma M, PCG Gamma
     GABI, Gabbi
+    GABIS, GRG4, Gamma Probe, Tool GR, Gamma TQ, Gamma BQ, PD GR
+    AGR, AGR Gamma
 rop                   | Drill time (rate of penetration) | min/m = ROP, ROPA, Drill Time, Drilling Time, Penetration Rate,
     Rate of Penetration, Drill Rate, Drilling Rate
-    ROP m/hr
+    ROP m/hr, ROP2
 total_gas             | Total gas                    | units   = Total Gas, TG, TGas, TotalGas, Gas, Gas Analyzer, Gas Readings,
     Gas Units, Mud Gas, Gas Total
     GT
 methane               | Methane (C1)                 | units   = Methane, C1, Meth, C1-Methane, Methane C1, Methane Gas, C1 Methane,
     Methene
     MG
-    C1 Gas
+    C1 Gas, Gas C1
 ethane                | Ethane (C2)                  | units   = Ethane, C2, C2-Ethane, Ethane C2, C2 Ethane
-    C2 Gas
+    C2 Gas, Gas C2
 # "C2-Propane" is propane: on the logs that use it, it reads 0.41 of methane,
 # as "Propane (C3)" does (0.39); the "C2" is the second gas channel
 propane               | Propane (C3)                 | units   = Propane, C3, Prop, C3-Propane, Propane C3, C2-Propane, C3 Propane
-    C3 Gas
+    C3 Gas, Gas C3
 butane                | Butane (C4)                  | units   = Butane, C4, iC4, nC4, Butane C4, C4-Butane, C4 Butane
-    C4 Gas
+    C4 Gas, Gas C4, Iso-C4, Nrm-C4
 pentane               | Pentane (C5)                 | units   = Pentane, C5, iC5, nC5, Pentane C5, C5-Pentane, C5 Pentane
-    C5 Gas
+    C5 Gas, Gas C5, Iso-C5, Nrm-C5
 heavy_gas             | Heavy gas (C2+)              | units   = Heavy Gas, Heavies, Heaviest, Heavy Gases
     C4+C5
-    Heavy HC, Heavy Hydrocarbons
+    Heavy HC, Heavy Hydrocarbons, Heavy
 co2                   | Carbon dioxide               | %       = CO2, Carbon Dioxide
 h2s                   | Hydrogen sulphide            | ppm     = H2S, Hydrogen Sulphide, Hydrogen Sulfide
 gas_ratio             | Gas ratio                    |         = Ratio, Gas Ratio, C1/C3, C1/C3 B Ratio, C3/(C1+C3)*100,
     C3/(C1+C3)*100 W Ratio, B Ratio, W Ratio, Wetness Ratio, Balance Ratio
     Wetness, Balance, Character, Wetness Wh, Balance Bh, Character Ch
-    Wetnes Ratio, Wetnes
+    Wetnes Ratio, Wetnes, Character Ratio, Ballance
 mud_weight            | Mud weight                   | kg/m3   = Mud Weight, Mud Wt, MW, Mud Density, MudDensity
     Mud Dens, Mud Weightr
 wob                   | Weight on bit                | daN     = WOB, Weight on Bit, Wt on Bit, Wt. on Bit, WT ON BIT., Bit Weight
     FOB, Force on Bit
 torque                | Torque                       |         = Torque
     TD Torque, Top Drive Torque, CTORQ
-rpm                   | Rotary speed                 | rpm     = RPM, Rotary, Rotary Speed
+    TORQ, Tq, Rotary Torque
+rpm                   | Rotary speed                 | rpm     = RPM, Rotary, Rotary Speed, Rotary Rate
 spp                   | Standpipe pressure           | kPa     = SPP, Standpipe Pressure, Pump Pressure
     Pipe Press, Pipe Pressure, Standpipe
 diff_pressure         | Differential pressure        | kPa     = Diff Pres, Diff Press, Differential Pressure, Diff, DiffP,
@@ -403,6 +406,12 @@ conductivity          | Conductivity                 | mS/m    = Conductivity, C
 inclination           | Inclination                  | deg     = Inclination, Inc, INCL
 hole_size             | Hole size                    | mm      = Hole Size, Bit Size
 mse                   | Mechanical specific energy   | MPa     = MSE, Mechanical Specific Energy
+vertical_section      | Vertical section             | m       = Vertical Section, Vert Section
+# pressure while drilling (PWD), and managed-pressure drilling (MPD)
+ecd                   | Equivalent circulating density | kg/m3 = ECD, Equivalent Circulating Density, PWD Annular EMW, PWD EMW
+annular_pressure      | Annular pressure             | kPa     = Annular Pressure, PWD Annular, APWD
+bore_pressure         | Bore pressure                | kPa     = Bore Pressure, PWD Internal, Internal Pressure
+mpd_pressure          | MPD surface back pressure    | kPa     = MPD Pressure, MPD C.P., Surface Back Pressure, Choke Pressure
 hexane                | Hexane (C6)                  | units   = Hexane, C6, C6 Gas
 heptane               | Heptane (C7)                 | units   = Heptane, C7, C7 Gas
 octane                | Octane (C8)                  | units   = Octane, C8, C8 Gas
@@ -415,7 +424,7 @@ density_porosity      | Density porosity             | %       = DPHI, Density P
     DPRS
 bulk_density          | Bulk density                 | kg/m3   = RHOB, Bulk Density, Density, DEN, LDEN, ZDEN
 density_correction    | Density correction           | kg/m3   = DRHO, Density Correction, Density Corr, DCOR
-    LCOR
+    LCOR, Den Corr
 pe                    | Photoelectric factor         | b/e     = PE, PEF, P.E, P.E., Pe, Formation Pe, Photoelectric, Photoelectric Factor
 oil_stain             | Chips oil stained            | %       = % Chips Oil Stained, Chips Oil Stained, % Oil Stained Chips, Oil Stained Chips
     PDPE, PECL
@@ -431,18 +440,22 @@ deep_resistivity      | Deep resistivity             | ohm.m   = Deep, Deep Resi
     Deep Induction, ILD, RILD, ILD Deep Induction, Deep Ind
     DDLL, DVR2, DVC2, RACLX, RACLM, RPCLM, Deep STI
     Resistivity Deep, Res Deep, ADR Deep
+    AFR Deep, EWR Deep, Deep Phase Resistivity, RPD4-Phase Deep
 medium_resistivity    | Medium resistivity           | ohm.m   = Med, Medium, Medium Resistivity, Med Res., Res. Med, Med Induction,
     Medium Induction, Med. Ind., Med Ind, ILM, RILM, ILM Medium Induction
     MVR2, Medium STI
+    ADR Medium, AFR Medium, EWR Medium, RPM4-Phase Medium
 shallow_resistivity   | Shallow resistivity          | ohm.m   = Shallow, Shallow Resistivity, Shallow Res., Res. Shallow, Shallow Induction,
     SFL, SFL Resistivity, SFL Shallow Focused Res, LL3, MSFL
     DSLL, DISFL, SFLR, RPCHX, RPCHM
     Resistivity Shallow, Res Shallow, Shallow FE
+    ADR Shallow, AFR Shallow, EWR Shallow, RPS4-Phase Shallow
 # resistivity whose depth of reading the name does not say in words
 resistivity           | Resistivity                  | ohm.m   = Resistivity, Res, AT10, AT20, AT30, AT60, AT90, AIT-H, RDPH, RSPH, RDAH,
     RSAH, Array Induction Resistivity, Invaded Formation Resistivity
     SFLAEC
     Res Long, Res Short, One Res
+    Resistivity Long, Resistivity Short, Resitivity, ADR, EWR
 md                    | Measured depth               | m       = MD, DEPT, Depth, Measured Depth
 tvd                   | True vertical depth          | m       = TVD, True Vertical Depth
 
@@ -470,6 +483,9 @@ reentry               | Re-entry                     = Re-entry, Reentry, Re-Ent
 dual                  | Dual detector                = DGR, Dual
 combined              | Combined                     = Combined, Combo
 producer              | Producer well                = Producer
+injector              | Injector well                = Injector
+open_hole             | Open hole                    = OH, Open Hole
+raw                   | Raw (uncorrected)            = Raw
 scaled                | Scaled                       = Scaled, Reduced Scale Factor
 original              | Original                     = Original, Old, Orginal
 new                   | New                          = New
@@ -485,17 +501,18 @@ matrix_sandstone      | Sandstone matrix             = SS, Sandstone, Sand, for 
 matrix_dolomite       | Dolomite matrix              = Dolomite, Dol, for Dolomite
 detector_ir           | Infrared detector            = IR
 detector_filament     | Filament / hot-wire detector = Filament, Hot Wire, Hotwire, Catalytic
+detector_chromatograph | Chromatograph               = Chromat, Chromatograph
 frequency_400khz      | 400 kHz                      = 400 kHz, 400 KHz
-frequency_2mhz        | 2 MHz                        = 2 MHz, 2 Mhz
+frequency_2mhz        | 2 MHz                        = 2 MHz, 2 Mhz, 2MHz
 frequency_20khz       | 20 kHz                       = 20K, 20 kHz
 # words that say nothing about the curve: dropped
-noise                 | (ignored)                    = Curve, Log, Line, Logging, for, Well
+noise                 | (ignored)                    = Curve, Log, Line, Logging, for, Well, Logged
 
 # Companies and services whose name heads a curve's ("Pason Gas", "Weatherford
 # Gamma"). key | name = spellings
 [curve source]
 pason                 | Pason                        = Pason
-continental           | Continental Laboratories     = Continental Labs, Continental Laboratories, Continental
+continental           | Continental Laboratories     = Continental Labs, Continental Laboratories, Continental, C-Lab
 nov                   | NOV                          = NOV
 totco                 | Totco                        = Totco
 pacesetter            | Pacesetter                   = Pacesetter
@@ -509,6 +526,8 @@ schlumberger          | Schlumberger                 = Schlumberger, SLB, Schlum
 ensign                | Ensign                       = Ensign
 halliburton           | Halliburton                  = Halliburton
 precision             | Precision                    = Precision
+pgas                  | PGas                         = PGas
+payfinder             | Payfinder                    = Payfinder
 
 # ====================================================================== units
 #

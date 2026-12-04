@@ -367,13 +367,20 @@ def curve(raw):
     if "%" in s:
         out["unit_hint"] = out["unit_hint"] or "%"
         s = s.replace("%", " ")
+    # a unit with a slash in it as the last word ("ROP min/m", "ROP 2 M/HR"):
+    # taken apart into tokens it is no unit
+    words = s.split()
+    slash = len(words) > 1 and bool(re.search(r"\w/\w", words[-1]))
+    if slash and unit(words[-1])["key"] in _VALUE_UNITS:
+        out["unit_hint"] = out["unit_hint"] or unit(words[-1])["key"]
+        s, slash = " ".join(words[:-1]), False
     tokens = _tokens(s)
     tokens, src = _take(tokens, _SOURCES)
     if src:
         out["source"] = out["source"] or src[0]
     tokens, q = _take(tokens, _QUALIFIERS)
     out["qualifiers"] += [x for x in q if x != "noise"]
-    if len(tokens) > 1:
+    if len(tokens) > 1 and not slash:       # the last piece of "m3/min" is no unit of its own
         u = key("unit", tokens[-1])
         if u in _VALUE_UNITS:
             out["unit_hint"] = out["unit_hint"] or u
