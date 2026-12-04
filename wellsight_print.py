@@ -448,9 +448,20 @@ def _strokes(pg, span=None):
                 r = it[1]
                 runs[round(r.x0 * 2) / 2] += r.height
                 runs[round(r.x1 * 2) / 2] += r.height
-    def long_lines(length):
+    def long_lines(length, joined=False):
+        items = sorted(runs.items())
+        if joined:
+            # one border's pieces a fraction of a point apart, page to page,
+            # counted as one line (at its longest piece's place)
+            groups = []
+            for x, n in items:
+                if groups and x - groups[-1][-1][0] <= 1.0:
+                    groups[-1].append((x, n))
+                else:
+                    groups.append([(x, n)])
+            items = [(max(g, key=lambda t: t[1])[0], sum(n for _x, n in g)) for g in groups]
         xs = []
-        for x in sorted(x for x, n in runs.items() if n >= 0.3 * length):
+        for x in sorted(x for x, n in items if n >= 0.3 * length):
             if not xs or x - xs[-1] > 1.0:
                 xs.append(x)
         return xs
@@ -464,6 +475,11 @@ def _strokes(pg, span=None):
         # whole page)
         H = span
         xs = long_lines(H)
+    if len(xs) < 2:
+        # pages placed a fraction of a point apart across the strip: each
+        # page's piece of a border falls on its own x, none of them long
+        # enough alone
+        xs = long_lines(H, joined=True)
     return xs, curve, slant, H
 
 

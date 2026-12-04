@@ -257,6 +257,20 @@ class CurveTrack(unittest.TestCase):
         data, info = wp.stitch(pdf, 1300, 1400)
         self.assertIsNone(info["curves_pt"])
 
+    def test_borders_a_fraction_of_a_point_apart_page_to_page(self):
+        # three pages placed half a point apart across the strip: each
+        # border is three pieces on three x's, a quarter of the strip each
+        doc = fitz.open()
+        pg = doc.new_page(width=300, height=12000)
+        for i, dx in enumerate((0.0, 0.5, 1.0)):
+            for x in (50.0, 150.0, 250.0):
+                pg.draw_line((x + dx, i * 3000), (x + dx, (i + 1) * 3000), color=(0, 0, 0), width=1)
+        strip = fitz.open(stream=doc.tobytes(), filetype="pdf")[0]
+        lines = wp.track_lines(strip)
+        self.assertEqual(len(lines), 3, lines)
+        for want, got in zip((50.0, 150.0, 250.0), lines):
+            self.assertLessEqual(abs(want - got), 1.0)
+
     def test_a_strip_mostly_past_its_pages(self):
         # stitched far wider than the pages reach (a page's length each way on
         # a printout of a few very long pages): the borders run under 30% of

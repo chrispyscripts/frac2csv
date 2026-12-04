@@ -3603,6 +3603,12 @@ def read(pdf, parts=None, library=None):
     if not pages:
         return {"reader": READER, "error": "no log pages within the depth labels"}
     top, bottom = rng
+    if len(info.get("lines_pt") or []) < 2:
+        # the tracks' borders measured against the log's labelled length,
+        # not the strip's or its pages' (a header page placed with the log,
+        # borders drawn down only part of a long page)
+        strip_pg = fitz.open(stream=_strip, filetype="pdf")[0]
+        info["lines_pt"] = wp.track_lines(strip_pg, (rng[1] - rng[0]) * info["pt_per_m"])
     # the log starts below the header row over its columns (the labels'
     # range is widened a label's step, which can reach up into the row)
     P0 = min(pages, key=lambda q: q.page)
