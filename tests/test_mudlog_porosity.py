@@ -180,6 +180,15 @@ class Bars(unittest.TestCase):
         self.assertEqual(M.porosity_label_cells([(1, "24%"), (2, "18%"), (3, "12%"), (4, "6%")]), 4)
         self.assertIsNone(M.porosity_label_cells([(1, "24%"), (2, "18%"), (3, "9%")]))
 
+    def test_no_scale_printed(self):
+        # no labels over the column: the bars start at its 0 % end (the
+        # right), and a cell is taken as 3 %, said so with the reading
+        po = M.read(porosity_log(labels=()), parts=("porosity",))["porosity"]
+        self.assertEqual((po["zero"], po["cells"], po["per_cell"]), ("high", 8, 3.0))
+        self.assertIn("assumed", po["assumed"])
+        self.assertEqual(at(po, 871.0), 6.0)
+        self.assertIn("no scale printed, so assumed", A.porosity_description(po))
+
     def test_grades_are_not_read(self):
         r = M.read(porosity_log(labels=("Exc", "Good", "Fair", "Poor")), parts=("porosity",))
         self.assertNotIn("porosity", r)

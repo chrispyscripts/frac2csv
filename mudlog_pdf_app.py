@@ -250,8 +250,9 @@ def slide_description(sl, step):
 def porosity_description(po):
     """the POR curve's LAS description, worded as the converter words a log
     file's (wellsight_cells.las_curves)"""
-    return ("Porosity from the printout's %s column: where the bar ends, %g %% a cell (%d cells, printed %s%s); "
-            "null where no bar is drawn" % (po["column"], po["per_cell"], po["cells"], " ".join(po["labels"]) or "no labels",
+    scale = ("printed " + " ".join(po["labels"])) if not po.get("assumed") else "no scale printed, so assumed"
+    return ("Porosity from the printout's %s column: where the bar ends, %g %% a cell (%d cells, %s%s); "
+            "null where no bar is drawn" % (po["column"], po["per_cell"], po["cells"], scale,
                                             "; a row every %g m" % po["row_m"] if po.get("row_m") else ""))
 
 

@@ -1129,6 +1129,7 @@ def _fills(doc, P):
 # draws the filled cells as dark boxes, a run of rows with the same cells as
 # one tall box, so the bar at a depth is every box there together.
 POR_TITLE = re.compile(r"^\s*(?:est(?:imated|\.)?\s+|vis(?:ual|\.)?\s+)?poros", re.I)
+ASSUMED_PER_CELL = 3.0     # % a cell where a Porosity column prints no scale (94 % of logs)
 POR_CELLS = (8, 6, 7, 10, 5, 4, 12, 9, 16, 3)   # tried in this order: eight is most logs'
 POR_CELL_FIT = 0.12      # boxes' edges this far (of a cell) from the cell lines on average: that many cells
 POR_CELL_WORST = 0.35    # ... and none further than this
@@ -1253,6 +1254,16 @@ def read_porosity(doc, pages, tracks, row, top, bottom, step=STEP):
         if not boxes:
             continue
         sc = porosity_scale([(p[1], p[2]) for p in mine])
+        assumed = False
+        if sc is None and not labels:
+            # no scale printed at all: the bars say which end is 0 % (where
+            # they start), and a cell is taken as 3 %, as on 94 % of the
+            # logs whose files say (1,497 of 1,591; most others 2.25 %)
+            near = w / 16
+            hi = sum(1 for m in boxes if abs(m.a1 - x1) <= near)
+            lo = sum(1 for m in boxes if abs(m.a0 - x0) <= near)
+            if max(hi, lo) >= 3 and max(hi, lo) >= 2 * min(hi, lo):
+                sc, assumed = (None, "high" if hi > lo else "low"), True
         if sc is None:
             return {"column": t["title"], "labels": labels,
                     "note": "the %s column's cells are not printed as porosities (%s): not read"
@@ -1308,11 +1319,16 @@ def read_porosity(doc, pages, tracks, row, top, bottom, step=STEP):
             for i in range(i0, i1):
                 if c > most[i]:
                     most[i] = c
+        if assumed:
+            largest = ASSUMED_PER_CELL * k
         per = largest / k
         values = [round(c * per, 4) if c else None for c in most]
-        return {"column": t["title"], "labels": labels, "largest": largest, "cells": k, "per_cell": round(per, 4),
-                "zero": zero, "row_m": row_m, "top": top, "step": step, "values": values,
-                "rows": sum(1 for v in values if v is not None)}
+        out = {"column": t["title"], "labels": labels, "largest": largest, "cells": k, "per_cell": round(per, 4),
+               "zero": zero, "row_m": row_m, "top": top, "step": step, "values": values,
+               "rows": sum(1 for v in values if v is not None)}
+        if assumed:
+            out["assumed"] = "the column prints no scale: %g %% a cell assumed, as on most logs" % ASSUMED_PER_CELL
+        return out
     return None
 
 
