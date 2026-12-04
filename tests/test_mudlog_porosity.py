@@ -76,13 +76,15 @@ def porosity_log(labels=("24%", "18%", "12%", "6%"), title="Porosity", bars=BARS
         # every box of the page in one path, as LogViewer draws them
         sh = pg.new_shape()
         drawn = False
-        for a, b, n in bars:
+        for bar in bars:
+            a, b, n = bar[:3]
+            first = bar[3] if len(bar) > 3 else 0       # a range: cells first..n-1 filled, not from 0 %
             # a box over the page break is cut at the page's edge
             ya = y(a + OFF) if a >= lo else (0 if k else Y_LOG)
             yb = y(b + OFF) if b <= hi else 792
             if yb <= max(ya, 0) or ya >= 792:
                 continue
-            for c in range(n):                       # the cells from the 0 % end (the right)
+            for c in range(first, n):                # the cells from the 0 % end (the right)
                 x1 = COLS[2] - c * cell - (shift2 if k else 0.0)
                 sh.draw_rect(fitz.Rect(x1 - cell + 0.3, max(ya, 0), x1 - 0.3, min(yb, 792)))
                 drawn = True
@@ -163,6 +165,14 @@ class Bars(unittest.TestCase):
         self.assertEqual(po["cells"], 8)
         self.assertEqual(at(po, 907.0), 12.0)             # page 2's cells 1.4 pt in: still four cells
         self.assertEqual(at(po, 871.0), 6.0)
+
+    def test_bars_drawn_as_ranges(self):
+        # every bar on a page drawn a cell in from 0 % (cells 2 and 3 of
+        # three): the porosity is still where the bar ends, three cells
+        po = M.read(porosity_log(bars=[(870.0, 872.0, 3, 1), (880.0, 881.0, 4, 2)]), parts=("porosity",))["porosity"]
+        self.assertEqual(po["cells"], 8)
+        self.assertEqual(at(po, 871.0), 9.0)
+        self.assertEqual(at(po, 880.5), 12.0)
 
     def test_the_labels_say_the_cells(self):
         self.assertEqual(M.porosity_label_cells([(1, "21-24+"), (2, "18-21"), (3, "15-18"), (4, "12-15"), (5, "9-12"),

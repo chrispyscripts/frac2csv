@@ -1277,6 +1277,22 @@ def read_porosity(doc, pages, tracks, row, top, bottom, step=STEP):
         k = _porosity_cells([max(0.0, f(m)) for m in boxes for f in (far, near)], w,
                             porosity_label_cells([(p[1], p[2]) for p in mine]))
         cell = w / k
+        # A page whose bars are drawn as ranges (two cells filled a cell or
+        # two in, none from 0 %) has no box at its 0 % edge: its nearest box
+        # end is a cell in, and was taken for the edge, every reading on the
+        # page a cell short. An edge more than half a cell off the column's
+        # is the cell lines' place on that page nearest the column's edge.
+        edge = x1 if zero == "high" else x0
+        for pg_, ms in by_page.items():
+            if abs(z[pg_] - edge) <= cell / 2:
+                continue
+            offs = []
+            for m in ms:
+                for a in (m.a0, m.a1):
+                    v = (edge - a) if zero == "high" else (a - edge)
+                    offs.append(v - cell * round(v / cell))
+            o = statistics.median(offs)
+            z[pg_] = edge - o if zero == "high" else edge + o
         # (a box cut where its page ends is cut at the page, not at a row line)
         row_m, snap = _row_lines([e for m in boxes for e in (m.d0, m.d1)
                                   if abs(e - m.P.lo) > 0.02 and abs(e - m.P.hi) > 0.02])
