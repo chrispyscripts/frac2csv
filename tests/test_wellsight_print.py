@@ -257,6 +257,18 @@ class CurveTrack(unittest.TestCase):
         data, info = wp.stitch(pdf, 1300, 1400)
         self.assertIsNone(info["curves_pt"])
 
+    def test_a_strip_mostly_past_its_pages(self):
+        # stitched far wider than the pages reach (a page's length each way on
+        # a printout of a few very long pages): the borders run under 30% of
+        # the strip, but most of what the pages cover
+        pdf, _ = printout(1300, 1400, with_tracks=True)
+        data, info = wp.stitch(pdf, 900, 1800)
+        spg = fitz.open(stream=data, filetype="pdf")[0]
+        self.assertLess(len(wp.track_lines(spg)), 2)    # measured against the strip alone
+        self.assertGreaterEqual(len(info["lines_pt"]), 4)  # the two tracks' borders
+        x0, x1 = info["curves_pt"]
+        self.assertAlmostEqual(x1 - x0, CURVE[1] - CURVE[0], delta=1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

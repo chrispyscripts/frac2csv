@@ -246,15 +246,25 @@ def slide_description(sl, step):
             % (sl["column"], step))
 
 
+def porosity_description(po):
+    """the POR curve's LAS description, worded as the converter words a log
+    file's (wellsight_cells.las_curves)"""
+    return ("Porosity from the printout's %s column: where the bar ends, %g %% a cell (%d cells, printed %s%s); "
+            "null where no bar is drawn" % (po["column"], po["per_cell"], po["cells"], " ".join(po["labels"]) or "no labels",
+                                            "; a row every %g m" % po["row_m"] if po.get("row_m") else ""))
+
+
 def _las(name, reading, curves, header):
-    """LAS 2.0 of the curves as read, on the reading's own 0.1 m grid, and
-    the SLIDE curve after them where the printout marks its slides, written
-    as the converter writes a log file's (1 = sliding, 0 = rotating, null
-    outside the column's marks; its note under ~Other)"""
+    """LAS 2.0 of the curves as read, on the reading's own 0.1 m grid, then
+    the SLIDE curve where the printout marks its slides and the POR curve
+    where it has a Porosity column, as the converter writes a log file's
+    (SLIDE 1 = sliding, 0 = rotating, null outside the column's marks, its
+    note under ~Other; POR the porosity, %, where each row's bar ends)"""
     cs = [c for c in reading.get("curves") or []]
     top, step = reading["depth"]["top"], M.STEP
     sl = reading.get("slide")
-    n = max([len(c["values"]) for c in cs] + [len(sl["values"]) if sl else 0])
+    po = reading.get("porosity")
+    n = max([len(c["values"]) for c in cs] + [len(sl["values"]) if sl else 0] + [len(po["values"]) if po else 0])
     lines = ["~Version", " VERS.   2.0 : CWLS LOG ASCII STANDARD - VERSION 2.0",
              " WRAP.    NO : ONE LINE PER DEPTH STEP", "~Well"]
     bottom = top + (n - 1) * step if n else top
@@ -273,6 +283,8 @@ def _las(name, reading, curves, header):
         lines.append(" %-6s.%-6s : %s" % (pc["mnemonic"], unit, c["name"]))
     if sl:
         lines.append(" %-6s.%-6s : %s" % ("SLIDE", "", WC.ascii_line(slide_description(sl, step))))
+    if po:
+        lines.append(" %-6s.%-6s : %s" % ("POR", "%", WC.ascii_line(porosity_description(po))))
     lines.append("~Parameter")
     for c, pc in zip(cs, curves):
         for d, left, right in c.get("scale") or []:
@@ -281,7 +293,8 @@ def _las(name, reading, curves, header):
     if sl:
         lines.append("~Other")
         lines.append(" " + WC.ascii_line(WC.slide_note(sl)))
-    lines.append("~ASCII DEPT " + " ".join([pc["mnemonic"] for pc in curves] + (["SLIDE"] if sl else [])))
+    lines.append("~ASCII DEPT " + " ".join([pc["mnemonic"] for pc in curves] + (["SLIDE"] if sl else [])
+                                          + (["POR"] if po else [])))
     for i in range(n):
         row = ["%.4f" % (top + i * step)]
         for c in cs:
@@ -290,6 +303,9 @@ def _las(name, reading, curves, header):
         if sl:
             v = sl["values"][i] if i < len(sl["values"]) else None
             row.append("-999.25" if v is None else str(int(v)))
+        if po:
+            v = po["values"][i] if i < len(po["values"]) else None
+            row.append("-999.25" if v is None else "%.4f" % v)
         lines.append(" ".join(row))
     return ("\n".join(lines) + "\n").encode()
 
@@ -308,7 +324,8 @@ def read(pdf, filename, library=None):
     h = dict(r.get("header") or {})
     depth0 = round(math.ceil(top / STEP - 1e-6) * STEP, 4)
     rows = int(math.floor((bottom - depth0) / STEP + 1e-6)) + 1
-    used, curves = set(), []
+    # SLIDE and POR are written after the curves under those names: a curve of the same name steps aside
+    used, curves = {"SLIDE", "POR"}, []
     for c in r.get("curves") or []:
         vals = _grid(c, depth0, rows)
         secs = c.get("scale") or []

@@ -50,6 +50,7 @@ import bisect
 import collections
 import math
 import re
+import statistics
 
 import log_vocab as V
 import pdf_legend as L
@@ -1096,19 +1097,207 @@ INKED = 0.2            # a picture with this share of its pixels inked is a fill
 
 
 def _fills(doc, P):
-    """the filled boxes on a log page that are not near white, as Marks"""
+    """the filled boxes on a log page that are not near white, each box its
+    own Mark: LogViewer draws a column's boxes (slides, porosity cells) as
+    one path of many rectangles, whose outline runs from the first box to
+    the last, so the path's outline would mark everything between them. A
+    path of lines or curves (a shape, not boxes) is taken whole."""
     out = []
     for dr in doc[P.page - 1].get_drawings():
         f = dr.get("fill")
         if f is None or min(f[:3]) >= WHITE:
             continue
-        r = dr["rect"]
-        d0, d1 = sorted((P.depth(r.x0, r.y0), P.depth(r.x1, r.y1)))
-        a0, a1 = sorted((P.across(r.x0, r.y0), P.across(r.x1, r.y1)))
-        d0, d1 = max(d0, P.lo), min(d1, P.hi)
-        if d1 - d0 > 0.005:
-            out.append(Mark(P, d0, d1, a0, a1, fill=tuple(round(c, 3) for c in f[:3])))
+        items = dr.get("items") or []
+        boxes = [it[1] for it in items if it[0] == "re"] + [it[1].rect for it in items if it[0] == "qu"]
+        if not boxes or len(boxes) < len(items):
+            boxes = [dr["rect"]]
+        for r in boxes:
+            d0, d1 = sorted((P.depth(r.x0, r.y0), P.depth(r.x1, r.y1)))
+            a0, a1 = sorted((P.across(r.x0, r.y0), P.across(r.x1, r.y1)))
+            d0, d1 = max(d0, P.lo), min(d1, P.hi)
+            if d1 - d0 > 0.005:
+                out.append(Mark(P, d0, d1, a0, a1, fill=tuple(round(c, 3) for c in f[:3])))
     return out
+
+
+# ---------------------------------------------------------------- porosity
+
+# The Porosity column: a grid of cells (most often eight, 0 to 24 %, 3 % a
+# cell, labelled "24% 18% 12% 6%"), a row every 0.5 m (or 1, 0.25, 0.1 m),
+# each row filled as a bar from the 0 % end as far as the porosity it shows
+# (wellsight_cells.py reads the same cells out of a log file). LogViewer
+# draws the filled cells as dark boxes, a run of rows with the same cells as
+# one tall box, so the bar at a depth is every box there together.
+POR_TITLE = re.compile(r"^\s*(?:est(?:imated|\.)?\s+|vis(?:ual|\.)?\s+)?poros", re.I)
+POR_CELLS = (8, 6, 7, 10, 5, 4, 12, 9, 16, 3)   # tried in this order: eight is most logs'
+POR_CELL_FIT = 0.12      # boxes' edges this far (of a cell) from the cell lines on average: that many cells
+POR_CELL_WORST = 0.35    # ... and none further than this
+POR_ROW_STEPS = (1.0, 0.5, 0.25, 0.2, 0.1)       # m: the rows a column can have
+POR_ROW_NEAR = 0.07      # m: a box's end this close to a row line is on it (pages are placed to a few cm),
+                         # or under half a row's length on rows closer than that
+
+
+def porosity_columns(tracks):
+    """the log's Porosity columns (not Porosity Type, nor a porosity curve's)"""
+    out = []
+    for t in tracks or []:
+        low = (t.get("title") or "").lower()
+        if POR_TITLE.match(low) and not re.search(r"type|log\b|lith|curve", low) and "curves" not in (t.get("keys") or []):
+            out.append(t)
+    return out
+
+
+def porosity_scale(words):
+    """[(across, text)] printed over the column -> (largest porosity, the
+    side of the column its 0 % end is on: "low" or "high" across), or None
+    when it prints no porosities (grades: Excellent ... Very Poor). The
+    largest is the far end of the scale ("24% 18% 12% 6%", "21-24+ ... 0-3");
+    the 0 % end is the other side from it."""
+    nums = []
+    for a, text in words:
+        t = (text or "").strip()
+        if not re.fullmatch(r"[<>]?\d+(?:\.\d+)?\s*%?(?:\s*[-–]\s*\d+(?:\.\d+)?\s*[%+]*)?", t):
+            continue
+        v = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", t)]
+        if v and max(v) <= 100:
+            nums.append((a, max(v)))
+    if len(nums) < 2:
+        return None
+    top = max(v for _a, v in nums)
+    low = min(v for _a, v in nums)
+    if top <= 0 or top == low:
+        return None
+    at_top = statistics.mean(a for a, v in nums if v == top)
+    at_low = statistics.mean(a for a, v in nums if v == low)
+    return top, ("high" if at_top < at_low else "low")
+
+
+def porosity_label_cells(words):
+    """the cell count the labels say, when they step evenly ("24% 21% ...
+    3%": eight cells of 3 %; "24% 18% 12% 6%": four steps of 6 %, so four
+    cells or eight), else None"""
+    vals = sorted({max(float(n) for n in re.findall(r"\d+(?:\.\d+)?", t)) for _a, t in words
+                   if re.search(r"\d", t or "") and re.fullmatch(r"[<>]?\d+(?:\.\d+)?\s*%?(?:\s*[-–]\s*\d+(?:\.\d+)?\s*[%+]*)?",
+                                                                (t or "").strip())})
+    if len(vals) < 3:
+        return None
+    steps = [b - a for a, b in zip(vals, vals[1:])]
+    d = statistics.median(steps)
+    if d <= 0 or any(abs(x - d) > 0.1 * d for x in steps):
+        return None
+    k = vals[-1] / d
+    return int(round(k)) if abs(k - round(k)) < 0.05 and 2 <= round(k) <= 16 else None
+
+
+def _porosity_cells(dists, width, labelled=None):
+    """how many cells across the column, from how far its boxes' edges are
+    from its 0 % end (pt): the count whose cell lines the edges sit on,
+    the labels' own count (or twice it, a label every other cell) first.
+    (Two counts a multiple apart fit alike, and give the same porosities.)"""
+    # an edge on the 0 % end fits every count: only the others say which
+    dists = [e for e in dists or [] if e > 0.5]
+    if not dists or width <= 0:
+        return labelled or POR_CELLS[0]
+    best = None
+    first = [labelled, 2 * labelled] if labelled else []
+    for k in first + [k for k in POR_CELLS if k not in first]:
+        c = width / k
+        misses = [abs(e / c - round(e / c)) for e in dists]
+        miss = statistics.mean(misses)
+        if miss <= POR_CELL_FIT and max(misses) <= POR_CELL_WORST:
+            return k
+        if best is None or miss < best[0]:
+            best = (miss, k)
+    return best[1]
+
+
+def _row_lines(ends):
+    """(step, snap) for the boxes' top and bottom depths: the coarsest row
+    step nine in ten of them sit on, and a function that puts a depth on it
+    when it is that close"""
+    for s in POR_ROW_STEPS:
+        near = min(POR_ROW_NEAR, 0.45 * s)
+        on = sum(1 for d in ends if abs(d / s - round(d / s)) * s <= near)
+        if ends and on >= 0.9 * len(ends):
+            return s, (lambda d, s=s, near=near: round(round(d / s) * s, 4) if abs(d / s - round(d / s)) * s <= near else d)
+    return None, (lambda d: d)
+
+
+def read_porosity(doc, pages, tracks, row, top, bottom, step=STEP):
+    """The Porosity column, as the converter reads a log file's (its POR
+    curve): {column, labels, largest, cells, per_cell, zero, row_m, top,
+    step, values, rows}, or None when the log has no such column or nothing
+    is filled in it. values are on top + i * step: the porosity (%) where
+    the bar ends at that depth, the cells it fills times the largest
+    printed porosity over the cell count (as the converter counts them);
+    None where no box is drawn. A column printed in grades, with no
+    porosity on its cells, gives {column, labels, note} and no values."""
+    cols = porosity_columns(tracks)
+    if not cols or not pages:
+        return None
+    P0 = min(pages, key=lambda q: q.page)
+    lo = (row[0] - 0.05) if row else P0.lo - 15.0
+    hi = row[1] if row and row[1] else P0.lo + 0.2
+    words = _header_pieces(doc[P0.page - 1], P0, lo, hi)
+    fills = None
+    for t in cols:
+        x0, x1 = t["x0"], t["x1"]
+        w = x1 - x0
+        if w <= 2:
+            continue
+        mine = sorted((p for p in words if x0 < p[1] < x1), key=lambda p: p[0])
+        labels = [p[2] for p in mine if p[3] < max(q[3] for q in mine)] if mine else []
+        if fills is None:
+            fills = [m for P in pages for m in _fills(doc, P)]
+        boxes = [m for m in fills if m.a0 >= x0 - 1 and m.a1 <= x1 + 1 and m.a1 - m.a0 > 0.3]
+        if not boxes:
+            continue
+        sc = porosity_scale([(p[1], p[2]) for p in mine])
+        if sc is None:
+            return {"column": t["title"], "labels": labels,
+                    "note": "the %s column's cells are not printed as porosities (%s): not read"
+                            % (t["title"], " ".join(labels) or "no labels")}
+        largest, zero = sc
+        # each page's own 0 % edge: where its bars start (pages are placed
+        # across the strip to a point or two, so one column's cells can sit
+        # a little to one side on one page and the other on the next)
+        by_page = collections.defaultdict(list)
+        for m in boxes:
+            by_page[m.P.page].append(m)
+        z = {}
+        for pg_, ms in by_page.items():
+            if zero == "high":
+                e = max(m.a1 for m in ms)
+                z[pg_] = e if x1 - w / 6 <= e <= x1 + 1 else x1
+            else:
+                e = min(m.a0 for m in ms)
+                z[pg_] = e if x0 - 1 <= e <= x0 + w / 6 else x0
+        far = (lambda m: z[m.P.page] - m.a0) if zero == "high" else (lambda m: m.a1 - z[m.P.page])
+        near = (lambda m: z[m.P.page] - m.a1) if zero == "high" else (lambda m: m.a0 - z[m.P.page])
+        k = _porosity_cells([max(0.0, f(m)) for m in boxes for f in (far, near)], w,
+                            porosity_label_cells([(p[1], p[2]) for p in mine]))
+        cell = w / k
+        # (a box cut where its page ends is cut at the page, not at a row line)
+        row_m, snap = _row_lines([e for m in boxes for e in (m.d0, m.d1)
+                                  if abs(e - m.P.lo) > 0.02 and abs(e - m.P.hi) > 0.02])
+        n = int(math.floor((bottom - top) / step + 1e-6)) + 1
+        most = [0] * n                              # cells filled at each depth, the bar's far end
+        for m in boxes:
+            c = int(round(far(m) / cell))
+            if c <= 0:
+                continue
+            d0, d1 = snap(m.d0), snap(m.d1)
+            i0 = max(0, int(math.ceil((d0 - top) / step - 1e-6)))
+            i1 = min(n, int(math.ceil((d1 - top) / step - 1e-6)))
+            for i in range(i0, i1):
+                if c > most[i]:
+                    most[i] = c
+        per = largest / k
+        values = [round(c * per, 4) if c else None for c in most]
+        return {"column": t["title"], "labels": labels, "largest": largest, "cells": k, "per_cell": round(per, 4),
+                "zero": zero, "row_m": row_m, "top": top, "step": step, "values": values,
+                "rows": sum(1 for v in values if v is not None)}
+    return None
 
 
 def _inked(doc, m, cache):
@@ -3253,7 +3442,9 @@ def _header_row(pg, P, lines_pt, band_m):
     width = lines_pt[-1] - lines_pt[0]
     spans = collections.defaultdict(list)          # a line across, its pieces joined
     for dep, a0, a1 in across:
-        if dep > top + 0.3:
+        # (no further down than a header row runs: on a printout with no
+        # line under its header row, the next line across is the log's end)
+        if top + 0.3 < dep <= top + band_m:
             spans[round(dep * 20)].append((a0, a1))
     bottom = None
     for k in sorted(spans):
@@ -3358,7 +3549,7 @@ NUMERIC = re.compile(r"^[-+]?\d+(\.\d+)?$")
 
 # ---------------------------------------------------------------- reading
 
-PARTS = ("header", "text", "rocks", "symbols", "intervals", "curves", "tracks", "slide")
+PARTS = ("header", "text", "rocks", "symbols", "intervals", "curves", "tracks", "slide", "porosity")
 ONE_PAGE_PAD_M = 50.0      # a one-page printout's strip reaches this far past its depth labels
 
 
@@ -3418,11 +3609,18 @@ def read(pdf, parts=None, library=None):
         out["text"] = read_text(doc, pages)
     if "descriptions" in parts:
         out["descriptions"] = read_descriptions(doc, pages, top, bottom)
-    sw = legend_of(doc, pages) if parts & {"rocks", "symbols", "intervals", "tracks", "slide"} else []
+    sw = legend_of(doc, pages) if parts & {"rocks", "symbols", "intervals", "tracks", "slide", "porosity"} else []
     tracks = read_tracks(doc, pages, info.get("lines_pt") or [], sw, row=row) \
-        if parts & {"tracks", "slide", "rocks"} else []
+        if parts & {"tracks", "slide", "rocks", "porosity"} else []
     if "tracks" in parts:
         out["tracks"] = tracks
+    if "porosity" in parts:
+        # the Porosity column's cells: the converter's POR curve
+        por = read_porosity(doc, pages, tracks, row, out["depth"]["top"], out["depth"]["bottom"])
+        if por and por.get("note"):
+            out["notes"].append(por["note"])
+        elif por:
+            out["porosity"] = por
     if parts & {"rocks", "symbols", "intervals", "slide"}:
         if isinstance(library, str):
             import json

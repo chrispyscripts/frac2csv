@@ -400,9 +400,12 @@ def stitch(pdf, top, bottom):
             "turned": sum(1 for pl in placed if pl["across"]["sign"] < 0) * 2 > len(placed)}
     info["check"] = check(data, top, bottom, ppm)
     spg = fitz.open(stream=data, filetype="pdf")[0]
-    ct = curve_track(spg)
+    # how much of the strip the placed pages cover: a printout of a few very
+    # long pages, stitched a page wider each way, is mostly empty strip
+    span = sum(pl["to"] - pl["from"] for pl in placed) * ppm
+    ct = curve_track(spg, span)
     info["curves_pt"] = [round(ct[0], 1), round(ct[1], 1)] if ct else None
-    info["lines_pt"] = track_lines(spg)
+    info["lines_pt"] = track_lines(spg, span)
     return data, info
 
 
@@ -415,9 +418,12 @@ def stitch(pdf, top, bottom):
 _BORDER_PIECE = 50.0
 
 
-def _strokes(pg):
+def _strokes(pg, span=None):
     """The long dark lines down a stitched strip (x, merged within 1 pt), and
-    its coloured and dark slanting strokes as (x, length)."""
+    its coloured and dark slanting strokes as (x, length), and the length
+    they were measured against. span: how much of the strip the printout's
+    pages cover (pt); when the strip's own length finds fewer than two lines
+    and the pages cover less of it, the lines are measured against that."""
     H = pg.rect.height
     runs = collections.defaultdict(float)        # x of a dark line down the log -> length
     curve, slant = [], []                        # (x, length): coloured, dark slanting strokes
@@ -442,19 +448,32 @@ def _strokes(pg):
                 r = it[1]
                 runs[round(r.x0 * 2) / 2] += r.height
                 runs[round(r.x1 * 2) / 2] += r.height
-    xs = []
-    for x in sorted(x for x, n in runs.items() if n >= 0.3 * H):
-        if not xs or x - xs[-1] > 1.0:
-            xs.append(x)
-    return xs, curve, slant
+    def long_lines(length):
+        xs = []
+        for x in sorted(x for x, n in runs.items() if n >= 0.3 * length):
+            if not xs or x - xs[-1] > 1.0:
+                xs.append(x)
+        return xs
+    xs = long_lines(H)
+    if len(xs) < 2 and span and span < H:
+        # A strip is stitched a page wider each way than the log, so the
+        # first and last pages get placed. On a printout of a few very long
+        # pages (two of 1,200 m and 600 m) that is most of the strip, and a
+        # border running the log's length came to less than 30% of it (122
+        # Alberta printouts gave no tracks, their curves read across the
+        # whole page)
+        H = span
+        xs = long_lines(H)
+    return xs, curve, slant, H
 
 
-def track_lines(pg):
-    """x of the long dark lines a stitched strip draws its tracks between."""
-    return _strokes(pg)[0]
+def track_lines(pg, span=None):
+    """x of the long dark lines a stitched strip draws its tracks between.
+    span: how much of the strip the printout's pages cover (pt)."""
+    return _strokes(pg, span)[0]
 
 
-def curve_track(pg):
+def curve_track(pg, span=None):
     """(x0, x1), in points across a stitched strip (depth running down),
     of the track the curves are drawn in; None if there is none.
 
@@ -470,8 +489,7 @@ def curve_track(pg):
     along the log, the track with the most slanting dark stroke is taken
     instead: gridlines and borders run straight along or across, a curve
     wanders."""
-    H = pg.rect.height
-    xs, curve, slant = _strokes(pg)
+    xs, curve, slant, H = _strokes(pg, span)
     def best_by(strokes):
         best = None
         for a, b in zip(xs, xs[1:]):

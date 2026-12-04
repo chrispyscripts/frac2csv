@@ -348,12 +348,14 @@ descriptions           = Geol. Descrs., Geological Descriptions, Descriptions
 [curve]
 gamma                 | Gamma ray                    | API     = Gamma, GR, Gamma Ray, Gama, Gamm, Gam, GM, GammaRay,
     GRGM, GRGC, GRC, GRCA, GRP, GR1AX, GR1AFX, GR2AFM, GRAFM, GRSG, GSGR, G-GR, GR_CAL
+    GGRM, Gamma M, PCG Gamma
 rop                   | Drill time (rate of penetration) | min/m = ROP, ROPA, Drill Time, Drilling Time, Penetration Rate,
     Rate of Penetration, Drill Rate, Drilling Rate
 total_gas             | Total gas                    | units   = Total Gas, TG, TGas, TotalGas, Gas, Gas Analyzer, Gas Readings,
     Gas Units, Mud Gas, Gas Total
     GT
-methane               | Methane (C1)                 | units   = Methane, C1, Meth, C1-Methane, Methane C1, Methane Gas, C1 Methane
+methane               | Methane (C1)                 | units   = Methane, C1, Meth, C1-Methane, Methane C1, Methane Gas, C1 Methane,
+    Methene
     MG
 ethane                | Ethane (C2)                  | units   = Ethane, C2, C2-Ethane, Ethane C2, C2 Ethane
 # "C2-Propane" is propane: on the logs that use it, it reads 0.41 of methane,
@@ -371,7 +373,8 @@ wob                   | Weight on bit                | daN     = WOB, Weight on 
 torque                | Torque                       |         = Torque
 rpm                   | Rotary speed                 | rpm     = RPM, Rotary, Rotary Speed
 spp                   | Standpipe pressure           | kPa     = SPP, Standpipe Pressure, Pump Pressure
-diff_pressure         | Differential pressure        | kPa     = Diff Pres, Diff Press, Differential Pressure
+diff_pressure         | Differential pressure        | kPa     = Diff Pres, Diff Press, Differential Pressure, Diff, DiffP,
+    Diff P
 neutron_porosity      | Neutron porosity             | %       = NPHI, Neutron Porosity, Neutron Por, Neut Por, NPOR, NPSS, NPRL, NPDL,
     PHIN, PHINSS, NPOR_SAN, Thermal Neutron Porosity, CNLS, CNSS, Neut. Por., Neutron
 density_porosity      | Density porosity             | %       = DPHI, Density Porosity, Density Por, Den Por, Dens Por, Dens. Por.,
@@ -412,6 +415,8 @@ tvd                   | True vertical depth          | m       = TVD, True Verti
 realtime              | Real time                    = RT, Real Time, Realtime, Real-Time
 memory                | Memory / recorded            = REC, Recorded, MEM, Memory
 mwd                   | MWD                          = MWD, EM
+lwd                   | LWD                          = LWD
+pilot                 | Pilot hole                   = Pilot, Pilot Hole
 wireline              | Wireline                     = Wireline, WL, Wireline Log
 tvd                   | Against TVD                  = TVD
 md                    | Against MD                   = MD
@@ -458,6 +463,7 @@ baker                 | Baker Hughes                 = Baker, Baker Hughes
 schlumberger          | Schlumberger                 = Schlumberger, SLB
 ensign                | Ensign                       = Ensign
 halliburton           | Halliburton                  = Halliburton
+precision             | Precision                    = Precision
 
 # ====================================================================== units
 #

@@ -42,9 +42,10 @@ def _picture(rgb):
 
 
 def slide_log(how="black", title="Slide / Rotate"):
-    """-> PDF bytes. how: "black" or "red" filled boxes, "pictures" (a
-    black fill picture per slide, a white one per rotated stretch), or
-    "none" (the column left empty)"""
+    """-> PDF bytes. how: "black" or "red" filled boxes, "path" (black
+    boxes, all of a page's in one path, as LogViewer often draws them),
+    "pictures" (a black fill picture per slide, a white one per rotated
+    stretch), or "none" (the column left empty)"""
     doc = fitz.open()
     pg = doc.new_page(width=612, height=792)
     pg.draw_rect(fitz.Rect(30, 40, 560, 140), color=(0, 0, 0), width=1)
@@ -80,6 +81,7 @@ def slide_log(how="black", title="Slide / Rotate"):
                              color=None, fill=(1, 1, 1), overlay=False)
             d += 5
         x0, x1 = COLS[1] + 1, COLS[2] - 1
+        sh = pg.new_shape() if how == "path" else None
         for a, b in SLIDES:
             a, b = max(a, lo), min(b, hi)
             if b <= a:
@@ -87,11 +89,16 @@ def slide_log(how="black", title="Slide / Rotate"):
             r = fitz.Rect(x0, y(a), x1, y(b))
             if how == "black":
                 pg.draw_rect(r, color=None, fill=(0, 0, 0))
+            elif how == "path":
+                sh.draw_rect(r)
             elif how == "red":
                 pg.draw_rect(r, color=None, fill=(0.5, 0, 0))
                 pg.insert_text((COLS[1] - 18, y(a) + 6), "90L", fontsize=6)    # its toolface, beside
             elif how == "pictures":
                 pg.insert_image(r, pixmap=black, keep_proportion=False)
+        if sh is not None and len(sh.draw_cont or "") > 0:
+            sh.finish(color=None, fill=(0, 0, 0))
+            sh.commit()
         if how == "pictures":
             for a, b in ROTATED:
                 a, b = max(a, lo), min(b, hi)
@@ -113,6 +120,27 @@ def at(sl, d):
     """the SLIDE value at depth d"""
     i = int(round((d - sl["_top"]) / M.STEP))
     return sl["values"][i]
+
+
+@unittest.skipUnless(fitz, "needs PyMuPDF")
+class OnePath(unittest.TestCase):
+    """a page's slide boxes drawn as one path: each box is a slide, the
+    rotated stretches between them are not (the path's outline runs from
+    the first box to the last)"""
+    @classmethod
+    def setUpClass(cls):
+        r = M.read(slide_log("path"), parts=("tracks", "slide"))
+        cls.sl = dict(r["slide"], _top=r["depth"]["top"])
+
+    def test_each_box_a_slide(self):
+        self.assertEqual(at(self.sl, 872.0), 1)
+        self.assertEqual(at(self.sl, 880.5), 1)
+        self.assertEqual(at(self.sl, 908.0), 1)
+
+    def test_between_them_rotating(self):
+        self.assertEqual(at(self.sl, 877.0), 0)
+        self.assertEqual(at(self.sl, 890.0), 0)
+        self.assertEqual(len(self.sl["intervals"]), len(SLIDES))
 
 
 @unittest.skipUnless(fitz, "needs PyMuPDF")

@@ -403,21 +403,61 @@ _QUALIFIERS = {"thru", "through", "casing", "cased", "open", "hole", "memory", "
                "old", "wireline", "mwd", "lwd", "total", "1", "2", "3"}
 
 
+# a well's location in a caption: an LSD and section ("3-36", "14-27"), a
+# full location (LSD-section-township-range, "ll-ss-ttt-rr" or "ll-ss-ttt-rrWm")
+# or one with an event ("1ee/ll-ss-ttt-rr"). A range is not one: "0-10",
+# "10-1000" (a scale's ends)
+_PLACE = re.compile(r"(?:\d{2,3}/)?\d{1,2}(?:-\d{1,3}){1,3}(?:[Ww][1-6][Mm]?)?(?:/\d{2})?")
+
+
+def _place(word, first):
+    """a word that is a well's location. An LSD and section alone ("3-36")
+    only heads a caption: after a name, two numbers are a range ("Res 2-20")"""
+    w = word.strip("(),")
+    if not _PLACE.fullmatch(w):
+        return False
+    parts = re.split(r"[-/]", re.sub(r"[Ww][1-6][Mm]?$", "", w))
+    if "/" in w or len(parts) >= 3:
+        return True
+    a, b = int(parts[0]), int(parts[1])
+    return first and 1 <= a <= 16 and 1 <= b <= 36
+
+
+def _named_by_place(name):
+    """a curve's name beside a well's location ("3-36 MWD Gamma", "Gamma
+    1ee/ll-ss-ttt-rr", "<well name> ll-ss-ttt-rr MWD Gamma"): the curve's
+    words, after the location (or before it when nothing follows), when
+    they are a known curve and hold no number; else None"""
+    w = name.split()
+    at = [i for i, x in enumerate(w) if _place(x, i == 0)]
+    if not at:
+        return None
+    after, before = w[at[-1] + 1:], w[:at[0]]
+    for part in (after, before):
+        rest = " ".join(part)
+        if part and not re.search(r"\d", rest) and V.curve(rest)["key"]:
+            return rest
+    return None
+
+
 def _caption_name(text):
     """(name, unit text, curve kind) for a caption's name, or None"""
     t = text.strip()
     m = _UNIT.match(t)
     name, unit = (m.group(1), m.group(2)) if m else (t, "")
+    placed = None               # the curve's own words, where a well's location is beside them
     if _NOTE.search(name or "") and unit and re.fullmatch(r"[A-Za-z][A-Za-z .]*?\s+\d{2,3}", name.strip()) \
             and V.curve(re.sub(r"\s+\d+$", "", name.strip()))["key"]:
         pass                    # a known curve with a number in its name and a unit: "Gamma 180 (API)"
+    elif _NOTE.search(name or "") and not re.search(r"\d\w*\s*-\s*\d", unit or "") and _named_by_place(name):
+        placed = _named_by_place(name)  # a known curve beside a well's location: "3-36 MWD Gamma", "14-27 Gamma (API)"
     elif not name or NUMBER.match(name) or _NOTE.search(name) or re.search(r"\d\w*\s*-\s*\d", unit or ""):
         return None             # a note: a reading or range in the name, or a range for a unit ("60s - 1200 units")
     if re.search(r"[=:]|--\s*$|\S\s{2,}\d+(\.\d+)?$|\s0$", name):
         return None             # a note: a reading by a name ("DEN = 1175", "RPM  0", "RPM  --", "Mud Type:KCL")
     vc = V.curve(t)
     if not vc["key"]:
-        vc = V.curve(name)
+        vc = V.curve(placed or name)
     if not vc["key"] and not unit:
         # a known curve's name with words after it saying which ("Gamma
         # thru casing"); not a note by a curve ("Butane Test", "Gas Maxed")
@@ -435,13 +475,13 @@ def _caption_name(text):
         return None             # a depth scale's label (a cross-section's TVD), not a curve
     if not unit and name.strip().islower() and len(name.strip()) <= 6:
         return None             # a word of the descriptions ("med", "gas."): a caption is capitalised
-    if name.rstrip().endswith((",", ";")) or len(name.split()) > 6 \
+    if name.rstrip().endswith((",", ";")) or len((placed or name).split()) > 6 \
             or (name[:1].islower() and (len(name.split()) >= 4 or "," in name)):
         return None             # a line of the descriptions, or a depth's note ("m TVD, (-949.33 m SS)")
     if re.search(r"[A-Za-z]\s*-\s*\d+(\.\d+)?$", name.strip()):
         return None             # a reading by its name ("RPM-0", "RPM-35")
-    if re.fullmatch(r"-?\d+(\.\d+)?\s*(m|ft)?\s*(SS|TVD|MD|KB)?", unit.strip(), re.I) and re.search(r"\d", unit):
-        return None             # a depth for its unit: a formation top's ("JOLI FOU FM (-32.6m SS)")
+    if re.fullmatch(r"[-+]?\d+(\.\d+)?\s*(m|ft)?\s*(SS|TVD|MD|KB)?", unit.strip(), re.I) and re.search(r"\d", unit):
+        return None             # a depth for its unit: a formation top's ("JOLI FOU FM (-32.6m SS)", "Sub Sea (+219.92)")
     if re.fullmatch(r"\d{3,}(\.\d+)?\s*units?", unit.strip(), re.I):
         return None             # a reading for its unit: a note ("from trip gas (650 units)")
     return name.strip(), unit.strip(), vc["key"]

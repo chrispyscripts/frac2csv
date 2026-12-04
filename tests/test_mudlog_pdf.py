@@ -379,6 +379,16 @@ class Legend(unittest.TestCase):
         self.assertEqual(L._caption_name("Caliper 2 (mm)")[0], "Caliper 2")
         self.assertEqual(L._caption_name("Gamma 180 (API)")[0], "Gamma 180")
 
+    def test_a_curve_named_with_its_well_s_location_is_a_caption(self):
+        # a second well's gamma captioned with its location (made-up ones
+        # here); two numbers after a name are a range, a note's
+        self.assertEqual(L._caption_name("3-36 MWD Gamma")[2], "gamma")
+        self.assertEqual(L._caption_name("Gamma 100/1-2-3-4W5/00")[2], "gamma")
+        self.assertEqual(L._caption_name("Somewell 1-2-3-4 MWD Gamma")[2], "gamma")
+        self.assertEqual(L._caption_name("1-2-3-4W5 Gamma (API)")[1:], ("API", "gamma"))
+        for note in ("ROP 0-10", "Res 2-20", "Gamma 2-20"):
+            self.assertIsNone(L._caption_name(note), note)
+
     def test_a_curve_named_for_its_company_alone_is_a_caption(self):
         # "Weatherford" in green over its 0 and 150: a second gamma by the
         # company that ran it; the company in a note is not
