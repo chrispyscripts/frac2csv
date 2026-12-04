@@ -22,7 +22,7 @@ except ImportError:          # pragma: no cover
 
 PATH = os.path.join(ROOT, "legend_library.json")
 GROUPS = {"rock", "mineral", "stringer", "fossil", "texture", "show", "porosity", "rounding", "sorting",
-          "event", "interval", "directional", "perm", "quality", "photo"}
+          "event", "interval", "directional", "perm", "quality", "photo", "misc"}
 
 
 class Shipped(unittest.TestCase):
