@@ -235,6 +235,27 @@ class Legend(unittest.TestCase):
         for s in L.legend(doc, [0]):
             self.assertIn(tuple(round(v, 1) for v in s.bbox), ims)
 
+    def test_a_row_of_column_headings_heads_each_column(self):
+        # "POROSITY", "OIL SHOW", "ROUNDING" over three columns, the middle
+        # one over the legend's middle: it heads its column, not the box
+        doc = fitz.open()
+        pg = doc.new_page(width=W, height=H)
+        pg.insert_text((250, 40), "OTHER SYMBOLS", fontsize=10)
+        cols = ((40, "POROSITY", (("inter", "Inter"), ("vug", "Vuggy"))),
+                (190, "OIL SHOW", (("even", "Even"), ("spot", "Spotted"))),
+                (340, "ROUNDING", (("rnd", "Rounded"), ("ang", "Angular"))))
+        for x, head, entries in cols:
+            pg.insert_text((x, 60), head, fontsize=9)
+            for i, (k, lab) in enumerate(entries):
+                r = fitz.Rect(x, 70 + 14 * i, x + 5.8, 75.8 + 14 * i)
+                pg.insert_image(r, pixmap=pattern(k, 8, 8))
+                pg.insert_text((r.x1 + 20, r.y1), lab, fontsize=9)
+        doc = fitz.open(stream=doc.tobytes(), filetype="pdf")
+        got = {(s.label, s.group, s.term) for s in L.legend(doc, [0])}
+        self.assertEqual(got, {("Inter", "porosity", "intergranular"), ("Vuggy", "porosity", "vuggy"),
+                               ("Even", "show", "even"), ("Spotted", "show", "spotted"),
+                               ("Rounded", "rounding", "rounded"), ("Angular", "rounding", "angular")})
+
     def test_a_box_title_that_is_no_group_names_nothing(self):
         # "ACCESSORIES" starts a box; only "MINERAL" under it gives a group
         self.assertTrue(all(s.group for s in self.sw))

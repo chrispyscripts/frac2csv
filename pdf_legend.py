@@ -206,7 +206,7 @@ def _page_legend(pg, pno):
     # "ACCESSORIES"); a column's heading shares its row with other columns'
     # entries and starts its column ("FOSSIL")
     starts = [s.bbox[0] for s in found]
-    titles = sorted([h for h in heads if _alone(h[0], found) and
+    titles = sorted([h for h in heads if _alone(h[0], found) and not _among_headings(h, heads) and
                      (h[2] is None or _centred(h[0], found) or
                       min(abs(h[0][0] - x) for x in starts) > COLUMN_TOL)], key=lambda h: h[0][1])
 
@@ -244,6 +244,16 @@ def _page_legend(pg, pno):
     for o in found:                  # back where the page's other coordinates are
         o.bbox = stored[id(o)]
     return found
+
+
+def _among_headings(h, heads):
+    """a group's heading on a row of other groups' headings ("POROSITY",
+    "OIL SHOW", "ROUNDING" over three columns) heads its column, though it
+    sit over the legend's middle: taken for a box title, its column's
+    entries went under the heading before it (shows filed as porosity)"""
+    bb = h[0]
+    return h[2] is not None and any(o is not h and o[2] is not None and o[0][1] < bb[3] - 1 and o[0][3] > bb[1] + 1
+                                    for o in heads)
 
 
 def _alone(bb, found):

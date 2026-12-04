@@ -349,8 +349,10 @@ descriptions           = Geol. Descrs., Geological Descriptions, Descriptions
 gamma                 | Gamma ray                    | API     = Gamma, GR, Gamma Ray, Gama, Gamm, Gam, GM, GammaRay,
     GRGM, GRGC, GRC, GRCA, GRP, GR1AX, GR1AFX, GR2AFM, GRAFM, GRSG, GSGR, G-GR, GR_CAL
     GGRM, Gamma M, PCG Gamma
+    GABI, Gabbi
 rop                   | Drill time (rate of penetration) | min/m = ROP, ROPA, Drill Time, Drilling Time, Penetration Rate,
     Rate of Penetration, Drill Rate, Drilling Rate
+    ROP m/hr
 total_gas             | Total gas                    | units   = Total Gas, TG, TGas, TotalGas, Gas, Gas Analyzer, Gas Readings,
     Gas Units, Mud Gas, Gas Total
     GT
@@ -364,22 +366,42 @@ propane               | Propane (C3)                 | units   = Propane, C3, Pr
 butane                | Butane (C4)                  | units   = Butane, C4, iC4, nC4, Butane C4, C4-Butane, C4 Butane
 pentane               | Pentane (C5)                 | units   = Pentane, C5, iC5, nC5, Pentane C5, C5-Pentane, C5 Pentane
 heavy_gas             | Heavy gas (C2+)              | units   = Heavy Gas, Heavies, Heaviest, Heavy Gases
+    C4+C5
 co2                   | Carbon dioxide               | %       = CO2, Carbon Dioxide
 h2s                   | Hydrogen sulphide            | ppm     = H2S, Hydrogen Sulphide, Hydrogen Sulfide
 gas_ratio             | Gas ratio                    |         = Ratio, Gas Ratio, C1/C3, C1/C3 B Ratio, C3/(C1+C3)*100,
     C3/(C1+C3)*100 W Ratio, B Ratio, W Ratio, Wetness Ratio, Balance Ratio
+    Wetness, Balance, Character, Wetness Wh, Balance Bh, Character Ch
 mud_weight            | Mud weight                   | kg/m3   = Mud Weight, Mud Wt, MW, Mud Density, MudDensity
+    Mud Dens, Mud Weightr
 wob                   | Weight on bit                | daN     = WOB, Weight on Bit, Wt on Bit, Wt. on Bit, WT ON BIT., Bit Weight
+    FOB, Force on Bit
 torque                | Torque                       |         = Torque
+    TD Torque, Top Drive Torque, CTORQ
 rpm                   | Rotary speed                 | rpm     = RPM, Rotary, Rotary Speed
 spp                   | Standpipe pressure           | kPa     = SPP, Standpipe Pressure, Pump Pressure
+    Pipe Press, Pipe Pressure, Standpipe
 diff_pressure         | Differential pressure        | kPa     = Diff Pres, Diff Press, Differential Pressure, Diff, DiffP,
     Diff P
+    DIFP
+temperature           | Temperature (downhole)       | degC    = Temperature, Temp, Temperatures, MWD Temperature, Tool Temperature
+flowline_temperature  | Flowline temperature         | degC    = Flow Temp, Flowline Temp, Flow Line Temp, Flowline Temperature,
+    Flow Line Temperature, Mud Temperature Out, Temp Out
+pump_rate             | Pump rate                    | m3/min  = Pump Rate, Pump_Rate, Pump Output, TPO, Total Pump Output, Flow Rate
+pump_strokes          | Pump strokes                 | spm     = SPM, SPM1, SPM2, Pump Strokes, Strokes per Minute
+hook_load             | Hook load                    | daN     = Hook Load, Hookload, HKLD, Hook Weight
+mud_volume            | Mud volume (pits)            | m3      = Total Mud, Mud Volume, Pit Volume, Total Pit Volume, Active Pits
+mud_viscosity         | Mud viscosity                | s/L     = Mud Visc, Mud Viscosity, Funnel Viscosity
+conductivity          | Conductivity                 | mS/m    = Conductivity, COND
+inclination           | Inclination                  | deg     = Inclination, Inc, INCL
+hole_size             | Hole size                    | mm      = Hole Size, Bit Size
 neutron_porosity      | Neutron porosity             | %       = NPHI, Neutron Porosity, Neutron Por, Neut Por, NPOR, NPSS, NPRL, NPDL,
     PHIN, PHINSS, NPOR_SAN, Thermal Neutron Porosity, CNLS, CNSS, Neut. Por., Neutron
+    NPRS
 density_porosity      | Density porosity             | %       = DPHI, Density Porosity, Density Por, Den Por, Dens Por, Dens. Por.,
     DPOR, DPSS, DPRL, DPDL
     PORLSS
+    DPRS
 bulk_density          | Bulk density                 | kg/m3   = RHOB, Bulk Density, Density, DEN, LDEN, ZDEN
 density_correction    | Density correction           | kg/m3   = DRHO, Density Correction, Density Corr, DCOR
     LCOR
@@ -388,6 +410,7 @@ oil_stain             | Chips oil stained            | %       = % Chips Oil Sta
     PDPE, PECL
 sp                    | Spontaneous potential        | mV      = SP, Spontaneous Potential, Spotaneous Potential, Self Potential
     SPU
+    SPCG
 caliper               | Caliper                      | mm      = CALI, Caliper, CAL, CAL2, CALX, CALY, Caliper X, Caliper Y, X Caliper,
     Y Caliper, YCAL, XCAL
     CLLDMM, CLCNMM
@@ -396,16 +419,19 @@ sonic                 | Sonic (delta-t)              | us/m    = Sonic, DT, Delt
 deep_resistivity      | Deep resistivity             | ohm.m   = Deep, Deep Resistivity, Deep Res., Res. Deep, Rt Deep, Deep Ind.,
     Deep Induction, ILD, RILD, ILD Deep Induction, Deep Ind
     DDLL, DVR2, DVC2, RACLX, RACLM, RPCLM, Deep STI
+    Resistivity Deep, Res Deep, ADR Deep
 medium_resistivity    | Medium resistivity           | ohm.m   = Med, Medium, Medium Resistivity, Med Res., Res. Med, Med Induction,
     Medium Induction, Med. Ind., Med Ind, ILM, RILM, ILM Medium Induction
     MVR2, Medium STI
 shallow_resistivity   | Shallow resistivity          | ohm.m   = Shallow, Shallow Resistivity, Shallow Res., Res. Shallow, Shallow Induction,
     SFL, SFL Resistivity, SFL Shallow Focused Res, LL3, MSFL
     DSLL, DISFL, SFLR, RPCHX, RPCHM
+    Resistivity Shallow, Res Shallow, Shallow FE
 # resistivity whose depth of reading the name does not say in words
 resistivity           | Resistivity                  | ohm.m   = Resistivity, Res, AT10, AT20, AT30, AT60, AT90, AIT-H, RDPH, RSPH, RDAH,
     RSAH, Array Induction Resistivity, Invaded Formation Resistivity
     SFLAEC
+    Res Long, Res Short, One Res
 md                    | Measured depth               | m       = MD, DEPT, Depth, Measured Depth
 tvd                   | True vertical depth          | m       = TVD, True Vertical Depth
 
@@ -427,6 +453,8 @@ down                  | Down (azimuthal)             = Down, Bottom, Bot, Low Si
 azimuthal             | Azimuthal                    = AZ, AZI, Azimuthal
 average               | Average                      = Average, Avg
 relog                 | Re-logged                    = Relog, Re-log, Relogged, Re-logged
+redrill               | Re-drilled                   = Re-drill, Redrill, Re-drilled
+dual                  | Dual detector                = DGR, Dual
 scaled                | Scaled                       = Scaled, Reduced Scale Factor
 original              | Original                     = Original, Old
 new                   | New                          = New
@@ -452,6 +480,7 @@ noise                 | (ignored)                    = Curve, Log, Line, Logging
 [curve source]
 pason                 | Pason                        = Pason
 continental           | Continental Laboratories     = Continental Labs, Continental Laboratories, Continental
+nov                   | NOV                          = NOV
 totco                 | Totco                        = Totco
 pacesetter            | Pacesetter                   = Pacesetter
 weatherford           | Weatherford                  = Weatherford, WF

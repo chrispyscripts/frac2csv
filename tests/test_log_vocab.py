@@ -74,6 +74,18 @@ class Curves(unittest.TestCase):
             self.assertEqual(self.c(raw)["key"], k, raw)
             self.assertEqual(self.c(raw)["how"], "exact", raw)
 
+    def test_drilling_and_mud_curves(self):
+        # curves the Alberta printouts carry beside gamma and gas
+        for raw, k, q in [("MWD Temp", "temperature", ["mwd"]), ("Flow Line Temp", "flowline_temperature", []),
+                          ("Pump Rate", "pump_rate", []), ("TPO", "pump_rate", []), ("SPM1", "pump_strokes", []),
+                          ("Hook Load", "hook_load", []), ("Total Mud", "mud_volume", []),
+                          ("Mud Visc", "mud_viscosity", []), ("Pipe Press", "spp", []), ("MWD inc", "inclination", ["mwd"]),
+                          ("GABI Top", "gamma", ["up"]), ("Re-drill Gamma", "gamma", ["redrill"]),
+                          ("Res Long", "resistivity", []), ("ADR Deep Avg.", "deep_resistivity", ["average"])]:
+            got = self.c(raw)
+            self.assertEqual((got["key"], got["qualifiers"]), (k, q), raw)
+        self.assertEqual(self.c("NOV Total Gas")["source"], "nov")
+
     def test_c2_propane_is_propane(self):
         # it reads like propane on the logs that use it: "C2" is the channel
         self.assertEqual(self.c("C2-Propane")["key"], "propane")
