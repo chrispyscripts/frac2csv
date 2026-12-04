@@ -31,6 +31,7 @@ jobs:
           --add-data "C:\Program Files\Tesseract-OCR;tesseract"
           --add-data "alias_table.txt;."
           --add-data "log_vocab.txt;."
+          --add-data "legend_library.json;."
           --add-data "lab\public;lab\public"
           --paths wellsight_convert
           --hidden-import wellsight --hidden-import convert --hidden-import export_las

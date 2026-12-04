@@ -5,6 +5,7 @@ stitched beside it as its printout.
 
   looks_like_mudlog(pdf) -> (bool, why)
   read(pdf, filename, library=None) -> {"payload", "files", "header", "reading", "las"}
+  default_library() -> the legend library shipped beside it (legend_library.json)
 
 looks_like_mudlog decides whether a dropped PDF goes here or to the frac
 readers, from its first pages only, so a frac report is not held up: it
@@ -310,10 +311,38 @@ def _las(name, reading, curves, header):
     return ("\n".join(lines) + "\n").encode()
 
 
+LIBRARY_FILE = "legend_library.json"
+_LIBRARY = None
+
+
+def default_library():
+    """The legend library shipped with the app: pictures other printouts'
+    legends name (digest -> group, term), for the pictures a printout's own
+    legend leaves out, as a show or porosity type drawn in its column with
+    no legend entry. None when the file is not there."""
+    global _LIBRARY
+    if _LIBRARY is None:
+        cands = [os.path.join(os.path.dirname(os.path.abspath(__file__)), LIBRARY_FILE)]
+        mei = getattr(sys, "_MEIPASS", None)      # PyInstaller onefile unpacks data here
+        if mei:
+            cands.append(os.path.join(mei, LIBRARY_FILE))
+        _LIBRARY = {}
+        for path in cands:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    _LIBRARY = json.load(f)
+                break
+            except (OSError, ValueError):
+                continue
+    return _LIBRARY or None
+
+
 def read(pdf, filename, library=None):
     """-> {"payload", "files", "header", "reading", "las"}, as wellsight_app.read,
     from the printout alone. Raises ValueError with a sentence for the user
-    when nothing could be read."""
+    when nothing could be read. library: a legend library; None takes the
+    one shipped with the app (default_library), False none."""
+    library = default_library() if library is None else (library or None)
     name = os.path.basename(filename or "printout.pdf")
     stem = name[:-4] if name.lower().endswith(".pdf") else name      # what it saves is named after it
     data = bytes(pdf) if not isinstance(pdf, str) else open(pdf, "rb").read()
