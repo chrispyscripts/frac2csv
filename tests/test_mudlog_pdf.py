@@ -417,6 +417,12 @@ class Legend(unittest.TestCase):
         self.assertEqual(L._caption_name("K02P03 GR")[2], "gamma")
         self.assertEqual(L._caption_name("Q04-1 Re-entry Gamma (API)")[2], "gamma")
         self.assertEqual(L._caption_name("C1 Gas")[2], "methane")          # "C1" is a gas, not a slot
+        # a two-part slot stands anywhere; a run's number in brackets beside it is dropped
+        self.assertEqual(L._caption_name("Gamma K02P03 Side")[2], "gamma")
+        self.assertEqual(L._caption_name("47P09 Gamma")[2], "gamma")
+        self.assertEqual(L._caption_name("M07R02-1 (03) GR (API)")[1:], ("API", "gamma"))
+        self.assertEqual(L._caption_name("B04K01 well Gamma (API)")[2], "gamma")
+        self.assertIsNone(L._caption_name("Bit B2 run"))
         for note in ("A1 Something", "B2 notes here", "D1 Gamma 2-20", "Gamma 2-20"):
             self.assertIsNone(L._caption_name(note), note)
 

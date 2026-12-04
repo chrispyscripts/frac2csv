@@ -378,6 +378,7 @@ h2s                   | Hydrogen sulphide            | ppm     = H2S, Hydrogen S
 gas_ratio             | Gas ratio                    |         = Ratio, Gas Ratio, C1/C3, C1/C3 B Ratio, C3/(C1+C3)*100,
     C3/(C1+C3)*100 W Ratio, B Ratio, W Ratio, Wetness Ratio, Balance Ratio
     Wetness, Balance, Character, Wetness Wh, Balance Bh, Character Ch
+    Wetnes Ratio, Wetnes
 mud_weight            | Mud weight                   | kg/m3   = Mud Weight, Mud Wt, MW, Mud Density, MudDensity
     Mud Dens, Mud Weightr
 wob                   | Weight on bit                | daN     = WOB, Weight on Bit, Wt on Bit, Wt. on Bit, WT ON BIT., Bit Weight
@@ -403,6 +404,8 @@ inclination           | Inclination                  | deg     = Inclination, In
 hole_size             | Hole size                    | mm      = Hole Size, Bit Size
 mse                   | Mechanical specific energy   | MPa     = MSE, Mechanical Specific Energy
 hexane                | Hexane (C6)                  | units   = Hexane, C6, C6 Gas
+heptane               | Heptane (C7)                 | units   = Heptane, C7, C7 Gas
+octane                | Octane (C8)                  | units   = Octane, C8, C8 Gas
 neutron_porosity      | Neutron porosity             | %       = NPHI, Neutron Porosity, Neutron Por, Neut Por, NPOR, NPSS, NPRL, NPDL,
     PHIN, PHINSS, NPOR_SAN, Thermal Neutron Porosity, CNLS, CNSS, Neut. Por., Neutron
     NPRS
@@ -459,14 +462,16 @@ downtrack             | Down track                   = Downtrack, Down Track, D/
 up                    | Up (azimuthal)               = Up, Top, HS, High Side
 down                  | Down (azimuthal)             = Down, Bottom, Bot, Low Side
     Btm
-azimuthal             | Azimuthal                    = AZ, AZI, Azimuthal
+azimuthal             | Azimuthal                    = AZ, AZI, Azimuthal, Radial
 average               | Average                      = Average, Avg
 relog                 | Re-logged                    = Relog, Re-log, Relogged, Re-logged
 redrill               | Re-drilled                   = Re-drill, Redrill, Re-drilled
 reentry               | Re-entry                     = Re-entry, Reentry, Re-Entry
 dual                  | Dual detector                = DGR, Dual
+combined              | Combined                     = Combined, Combo
+producer              | Producer well                = Producer
 scaled                | Scaled                       = Scaled, Reduced Scale Factor
-original              | Original                     = Original, Old
+original              | Original                     = Original, Old, Orginal
 new                   | New                          = New
 actual                | Actual                       = Actual
     Actual Well
@@ -484,7 +489,7 @@ frequency_400khz      | 400 kHz                      = 400 kHz, 400 KHz
 frequency_2mhz        | 2 MHz                        = 2 MHz, 2 Mhz
 frequency_20khz       | 20 kHz                       = 20K, 20 kHz
 # words that say nothing about the curve: dropped
-noise                 | (ignored)                    = Curve, Log, Line, Logging, for
+noise                 | (ignored)                    = Curve, Log, Line, Logging, for, Well
 
 # Companies and services whose name heads a curve's ("Pason Gas", "Weatherford
 # Gamma"). key | name = spellings

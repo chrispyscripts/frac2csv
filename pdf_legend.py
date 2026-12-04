@@ -424,6 +424,9 @@ _PLACE = re.compile(r"(?:\d{2,3}/)?\d{1,2}(?:-\d{1,3}){1,3}(?:[Ww][1-6][Mm]?)?(?
 # Gamma", "Q04-1 Re-entry Gamma"): letters and digits, the well's name on
 # a pad's printout where its neighbours' gammas are drawn beside its own
 _SLOT = re.compile(r"(?:[A-Z]{1,2}\d{1,2}){1,2}(?:-\d{1,2})?|\d{1,2}[A-Z]\d{1,2}")
+# one with two parts ("K02P03", "47P09") is a slot wherever it stands in a
+# caption ("Gamma K02P03 Side")
+_SLOT2 = re.compile(r"[A-Z]{1,2}\d{1,2}[A-Z]{1,2}\d{1,2}(?:-\d{1,2})?|\d{1,2}[A-Z]\d{1,2}")
 
 
 def _place(word, first):
@@ -432,7 +435,7 @@ def _place(word, first):
     A pad well's slot ("A07", "K02P03") only heads one, and is no curve's own
     name ("C1", "C3")"""
     w = word.strip("(),")
-    if first and _SLOT.fullmatch(w) and not V.curve(w)["key"]:
+    if (first and _SLOT.fullmatch(w) or _SLOT2.fullmatch(w)) and not V.curve(w)["key"]:
         return True
     if not _PLACE.fullmatch(w):
         return False
@@ -448,7 +451,8 @@ def _named_by_place(name):
     1ee/ll-ss-ttt-rr", "<well name> ll-ss-ttt-rr MWD Gamma"): the curve's
     words, after the location (or before it when nothing follows), when
     they are a known curve and hold no number; else None"""
-    w = name.split()
+    # a run's number in brackets beside the slot ("M07R02-1 (03) GR") says nothing of the curve
+    w = [x for x in name.split() if not re.fullmatch(r"\(\d{1,3}\)", x)]
     at = [i for i, x in enumerate(w) if _place(x, i == 0)]
     if not at:
         return None
