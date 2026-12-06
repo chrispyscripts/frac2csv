@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Printout — Carmine's Lab</title>
+<style>
+  /* Same palette and type as the Lab and logstack.html. Light only. */
+  :root {
+    --bg:#fbfbfa; --panel:#ffffff; --panel2:#f3f4f6; --ink:#14181d; --mut:#697077;
+    --line:#e3e5e8; --carmine:#a31631; --ok:#1e7a34;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  * { box-sizing:border-box; margin:0; }
+  [hidden] { display:none !important; }
+  html, body { height:100%; }
+  body { background:var(--bg); color:var(--ink); display:flex; flex-direction:column;
+         font:14px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif; }
+  .top { display:flex; align-items:flex-start; gap:10px 16px; flex-wrap:wrap;
+         padding:10px 16px; border-bottom:1px solid var(--line); background:var(--bg); }
+  .top .meta { flex:1 1 240px; min-width:0; }
+  .wordmark { font-size:13px; font-weight:700; letter-spacing:-0.01em; }
+  .wordmark::after { content:"."; color:var(--carmine); }
+  .title { font-size:14px; font-weight:600; margin-top:1px; overflow:hidden;
+           text-overflow:ellipsis; white-space:nowrap; }
+  .sub { font-size:11.5px; color:var(--mut); font-family:var(--mono); margin-top:2px;
+         overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .tools label { font-size:12px; color:var(--mut); display:flex; gap:6px; align-items:center; }
+  #zoom { width:160px; }
+  .scl { font-family:var(--mono); font-size:11.5px; color:var(--ink); min-width:44px; }
+  .btn { border:1px solid var(--line); border-radius:6px; background:var(--panel);
+         color:var(--ink); font:inherit; font-size:12px; font-weight:600;
+         padding:3px 10px; cursor:pointer; text-decoration:none; white-space:nowrap; }
+  .btn:hover { border-color:var(--carmine); color:var(--carmine); }
+  .btn.on { background:var(--carmine); border-color:var(--carmine); color:#fff; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .seg button { border:none; border-right:1px solid var(--line); background:var(--panel);
+                color:var(--ink); font:inherit; font-size:12px; font-weight:600;
+                padding:3px 10px; cursor:pointer; white-space:nowrap; }
+  .seg button:last-child { border-right:none; }
+  .seg button:hover { color:var(--carmine); }
+  .seg button.on { background:var(--carmine); color:#fff; }
+  .note { font-size:12px; color:var(--mut); padding:6px 16px; border-bottom:1px solid var(--line); }
+  .note b { color:var(--ink); font-weight:600; }
+  /* A narrow window beside a bigger one: the controls take less room and
+     the note goes, so the printout keeps the height. */
+  body[data-view="vertical"] .top { padding:8px 10px; gap:6px 8px; }
+  body[data-view="vertical"] .sub,
+  body[data-view="vertical"] .note,
+  body[data-view="vertical"] .wordmark { display:none; }
+  body[data-view="vertical"] #zoom { width:110px; }
+  /* The canvas lies over the scroller, not inside it, as in logstack.html:
+     inside, a canvas a fraction of a pixel wider than the window (a Windows
+     display scale) put up scrollbars that changed the size it was fitted to.
+     The spacer alone says how far there is to scroll. */
+  .view { flex:1 1 auto; position:relative; min-height:0; }
+  .scroller { position:absolute; inset:0; overflow:auto; cursor:grab;
+              scrollbar-gutter:stable; }
+  .scroller.drag { cursor:grabbing; }
+  .spacer { width:0; height:0; }
+  canvas#cv { position:absolute; top:0; left:0; display:block; pointer-events:none; }
+</style>
+</head>
+<body data-view="run">
+  <div class="top">
+    <div class="meta">
+      <div class="wordmark">Frac2CSV</div>
+      <div class="title" id="title">Printout</div>
+      <div class="sub" id="sub"></div>
+    </div>
+    <div class="tools">
+      <span class="seg" id="views">
+        <button type="button" data-v="run"
+                title="The printout in one straight run, depth across: move along it sideways">Straight run</button><button
+                type="button" data-v="stack"
+                title="The printout cut into rows that fill this window, one under the next.
+At Fit the whole log is in the window; zoom in for more rows, and scroll down">Stacked</button><button
+                type="button" data-v="vertical"
+                title="Depth down, as printed, in a narrow window down the side of the screen,
+beside a bigger window">Vertical</button>
+      </span>
+      <span class="seg" id="parts" hidden>
+        <button type="button" data-p="all"
+                title="Every track LogViewer printed: curves, lithology, descriptions">Whole printout</button><button
+                type="button" data-p="curves"
+                title="Only the track the LAS curves are drawn in">Curve track</button>
+      </span>
+      <button class="btn on" id="fit" title="Fit the printout to the window (or double-click it)">Fit</button>
+      <label title="Ctrl or ⌘ and the mouse wheel zoom too">Zoom
+        <input type="range" id="zoom" min="0" max="1000" step="1" value="0"></label>
+      <span class="scl" id="scl" title="Of the size it was printed at"></span>
+      <button class="btn" id="asprint" title="The size LogViewer printed it at">As printed</button>
+      <span class="seg" id="dock" hidden>
+        <button type="button" id="dockL" title="Put this window down the left side of the screen">◧ Left</button><button
+                type="button" id="dockR" title="Put this window down the right side of the screen">Right ◨</button>
+      </span>
+      <a class="btn" id="pdflink" target="_blank" hidden title="The stitched printout as a PDF">PDF</a>
+    </div>
+  </div>
+  <div class="note" id="note" hidden></div>
+  <div class="view">
+    <div class="scroller" id="scroller"><div class="spacer" id="spacer"></div></div>
+    <canvas id="cv"></canvas>
+  </div>
+<script src="wstiles.js"></script>
+<script>
+"use strict";
+// The stitched LogViewer printout in a window of its own, following the Lab.
+// Three ways to lay it out:
+//   run      one straight run, depth across, as the Lab draws it: the strip
+//            fills the window's height and moves sideways;
+//   stack    the same strip cut into rows as wide as the window, one under
+//            the next like lines on a page: the window never scrolls
+//            sideways, and at Fit the whole log is in it;
+//   vertical depth down, as printed, the strip as wide as the window: the
+//            window goes down one side of the screen, beside a bigger one.
+// The printout keeps its proportions in every one: one zoom, k, in screen
+// pixels per point of the printout.
+const $ = id => document.getElementById(id);
+const PX_PER_PT = 96 / 72;            // a point at the size it was printed
+const MAX_K = PX_PER_PT * 4;          // closest zoom: four times the printed size
+const RULER = 24;                     // the depth ruler over a run or a row
+const RW = 56;                        // the depth ruler beside the vertical strip
+const PAD = 16, GAP = 14;             // the margins; between rows
+const BG = "#fbfbfa";
+const MONO = "ui-monospace,Menlo,Consolas,monospace";
+const SANS = "-apple-system,'Segoe UI',system-ui,sans-serif";
+const VIEWS = ["run", "stack", "vertical"];
+
+// ---- the arithmetic, kept apart from the page (tests/test_printout_window.js) ----
+
+// the columns a part of the printout covers, in points across the strip
+function acrossOf(P, part) {
+  if (part === "curves" && P.curves_pt) return [P.curves_pt[0], P.curves_pt[1]];
+  return [0, P.full_width_pt || P.width_pt];
+}
+// the log cut into rows rowPx long, at k pixels per point: how many metres
+// a row holds and how many rows there are
+function stackRows(lenM, ptPerM, k, rowPx) {
+  const perRow = rowPx / (k * ptPerM);
+  return { perRow, n: Math.max(1, Math.ceil(lenM / perRow - 1e-9)) };
+}
+// the closest zoom at which every row fits the window's height
+function stackFitK(lenM, ptPerM, widthPt, rowPx, viewH, ruler, gap, pad) {
+  const need = k => pad + stackRows(lenM, ptPerM, k, rowPx).n * (ruler + widthPt * k + gap);
+  let lo = 1e-4, hi = 64;
+  if (need(lo) > viewH) return lo;
+  for (let i = 0; i < 60; i++) {
+    const m = Math.sqrt(lo * hi);
+    if (need(m) <= viewH) lo = m; else hi = m;
+  }
+  return lo;
+}
+// Where the vertical window goes: down the side of the screen away from the
+// Lab (the right, when the Lab fills the screen), the screen's full height,
+// as wide as it wants but at least 320 and at most 40% of the screen.
+function dockRect(scr, labX, labW, wantW, side) {
+  const sl = scr.availLeft || 0, st = scr.availTop || 0;
+  const w = Math.round(Math.max(320, Math.min(scr.availWidth * 0.4, wantW)));
+  if (side !== "left" && side !== "right")
+    side = labX + labW / 2 <= sl + scr.availWidth / 2 ? "right" : "left";
+  return { x: side === "left" ? sl : sl + scr.availWidth - w, y: st, w, h: scr.availHeight, side };
+}
+// a ruler step: the first whose ticks are at least minPx apart
+function gridStep(pxPerM, minPx) {
+  for (const s of [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000])
+    if (s * pxPerM >= minPx) return s;
+  return 10000;
+}
+
+// ---- the page ----
+let ID = new URLSearchParams(location.search).get("id") || "";
+let REV = "";
+let D = null, P = null;               // the log's payload, its printout
+let view = "run", part = "all";
+try {
+  const v = localStorage.getItem("f2c.printout.view");
+  if (VIEWS.includes(v)) view = v;
+  if (localStorage.getItem("f2c.printout.part") === "curves") part = "curves";
+} catch (e) { /* storage blocked: start on a straight run */ }
+let k = 1;                            // screen pixels per point of the printout
+let fit = true;
+let hover = null;                     // the depth under the pointer
+let undock = null;                    // where the window was before Vertical docked it
+let dockSide = "";
+const sc = $("scroller");
+const tiles = WsTiles(() => draw());
+
+function vw() { return sc.clientWidth; }
+function vh() { return sc.clientHeight; }
+function A() { return acrossOf(P, part); }
+function wpt() { const a = A(); return Math.max(1, a[1] - a[0]); }
+function lenM() { return Math.max(0.1, P.bottom - P.top); }
+function ppm() { return k * P.pt_per_m; }               // screen pixels per metre
+function rowPx() { return Math.max(100, vw() - 2 * PAD); }
+function rowH() { return RULER + wpt() * k + GAP; }
+function rowsNow() { return stackRows(lenM(), P.pt_per_m, k, rowPx()); }
+
+function fitK() {
+  if (view === "run") return Math.max(1e-4, (vh() - RULER - PAD) / wpt());
+  if (view === "vertical") return Math.max(1e-4, (vw() - RW - PAD) / wpt());
+  return stackFitK(lenM(), P.pt_per_m, wpt(), rowPx(), vh(), RULER, GAP, PAD);
+}
+// out as far as the whole log in one run (or one column); a stacked log
+// is all in the window at Fit already
+function minK() {
+  const f = fitK();
+  if (view === "run") return Math.min(f, Math.max(100, vw() - 2 * PAD) / (lenM() * P.pt_per_m));
+  if (view === "vertical") return Math.min(f, Math.max(100, vh() - 2 * PAD) / (lenM() * P.pt_per_m));
+  return f;
+}
+function maxK() { return Math.max(MAX_K, fitK()); }
+function kToSlider(x) {
+  const a = minK(), b = maxK();
+  return b > a ? Math.round(1000 * Math.log(x / a) / Math.log(b / a)) : 0;
+}
+function sliderToK(v) { const a = minK(), b = maxK(); return a * Math.pow(b / a, v / 1000); }
+
+function layout() {
+  if (!P) return;
+  let w = 0, h = 0;
+  if (view === "run") { w = 2 * PAD + lenM() * ppm(); h = RULER + wpt() * k + PAD; }
+  else if (view === "vertical") { w = RW + wpt() * k + PAD; h = 2 * PAD + lenM() * ppm(); }
+  else h = PAD + rowsNow().n * rowH();
+  const sp = $("spacer");
+  sp.style.width = (w - sc.clientWidth >= 1 ? Math.floor(w) : 0) + "px";
+  sp.style.height = (h - sc.clientHeight >= 1 ? Math.ceil(h) : 0) + "px";
+  draw();
+}
+// the depth in the middle of the window, and back
+function centerDepth() {
+  if (!P) return null;
+  if (view === "run") return P.top + (sc.scrollLeft + vw() / 2 - PAD) / ppm();
+  if (view === "vertical") return P.top + (sc.scrollTop + vh() / 2 - PAD) / ppm();
+  const r = rowsNow();
+  const i = Math.max(0, Math.min(r.n - 1, Math.floor((sc.scrollTop + vh() / 2 - PAD) / rowH())));
+  return P.top + (i + 0.5) * r.perRow;
+}
+function scrollToDepth(d) {
+  if (d == null || !P) return;
+  d = Math.max(P.top, Math.min(P.bottom, d));
+  if (view === "run") sc.scrollLeft = PAD + (d - P.top) * ppm() - vw() / 2;
+  else if (view === "vertical") sc.scrollTop = PAD + (d - P.top) * ppm() - vh() / 2;
+  else {
+    const r = rowsNow(), i = Math.min(r.n - 1, Math.floor((d - P.top) / r.perRow));
+    sc.scrollTop = PAD + i * rowH() + rowH() / 2 - vh() / 2;
+  }
+}
+function setK(nk, keep) {
+  if (!P) return;
+  const mid = keep != null ? keep : centerDepth();
+  k = Math.max(minK(), Math.min(maxK(), nk));
+  layout();
+  scrollToDepth(mid);
+  syncUI();
+}
+// Fit twice: the first may put up (or take down) a scrollbar, which changes
+// the room the second fits to.
+function fitNow(keep) {
+  fit = true;
+  if (!P) { syncUI(); return; }
+  k = fitK(); layout();
+  k = fitK(); layout();
+  if (keep != null) scrollToDepth(keep);
+  else { sc.scrollLeft = 0; sc.scrollTop = 0; }
+  syncUI();
+}
+
+function syncUI() {
+  document.body.dataset.view = view;
+  for (const b of document.querySelectorAll("#views button")) b.classList.toggle("on", b.dataset.v === view);
+  for (const b of document.querySelectorAll("#parts button")) b.classList.toggle("on", b.dataset.p === part);
+  $("parts").hidden = !(P && P.curves_pt);
+  $("fit").classList.toggle("on", fit);
+  $("dock").hidden = view !== "vertical";
+  $("dockL").classList.toggle("on", view === "vertical" && dockSide === "left");
+  $("dockR").classList.toggle("on", view === "vertical" && dockSide === "right");
+  if (P) {
+    $("zoom").value = String(kToSlider(k));
+    $("scl").textContent = Math.round(k / PX_PER_PT * 100) + "%";
+  }
+  noteText();
+}
+
+// ---- drawing: the canvas is the window; it draws what is scrolled into view ----
+let raf = 0;
+function draw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; drawNow(); }); }
+
+// a ruler across, depth d0..d1 at X(d), its top at y, inside x0..x1
+function hRuler(g, y, x0, x1, d0, d1, X) {
+  g.fillStyle = BG; g.fillRect(x0 - PAD, y, x1 - x0 + 2 * PAD, RULER);
+  const step = gridStep(ppm(), 64);
+  g.font = `11px ${MONO}`; g.textAlign = "center"; g.textBaseline = "middle";
+  g.strokeStyle = "#9aa1a9"; g.fillStyle = "#3a4048"; g.lineWidth = 1;
+  for (let i = Math.ceil(d0 / step - 1e-9); i * step <= d1 + 1e-9; i++) {
+    const d = i * step, x = Math.round(X(d)) + 0.5;
+    g.beginPath(); g.moveTo(x, y + RULER - 6); g.lineTo(x, y + RULER); g.stroke();
+    g.fillText(String(+d.toFixed(1)), x, y + RULER / 2 - 1);
+  }
+}
+function tag(g, s, cx, cy, h) {
+  g.font = `11px ${MONO}`;
+  const w = g.measureText(s).width + 10;
+  g.fillStyle = "#a31631"; g.fillRect(cx - w / 2, cy - h / 2, w, h);
+  g.fillStyle = "#fff"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(s, cx, cy);
+}
+
+function drawNow() {
+  const cv = $("cv"), dpr = window.devicePixelRatio || 1;
+  const W = vw(), H = vh();
+  if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
+  if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
+  cv.style.width = W + "px"; cv.style.height = H + "px";
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = BG; g.fillRect(0, 0, W, H);
+  if (!P) return;
+  const pm = ppm(), across = wpt() * k;
+  const a = A();
+  const base = { id: ID, P, pxPerM: pm, dpr, w: 0, across: a,
+                 ovW: Math.round(Math.max(480, Math.min(1200, wpt()))) };
+  g.lineWidth = 1;
+
+  if (view === "run") {
+    const X = d => PAD - sc.scrollLeft + (d - P.top) * pm;
+    const top = RULER - sc.scrollTop;
+    const d0 = Math.max(P.top, P.top + (sc.scrollLeft - PAD) / pm);
+    const d1 = Math.min(P.bottom, P.top + (sc.scrollLeft + W - PAD) / pm);
+    const box = [X(P.top), top, lenM() * pm, across];
+    g.save(); g.beginPath(); g.rect(0, RULER, W, H - RULER); g.clip();
+    g.fillStyle = "#fff"; g.fillRect(...box);
+    tiles.drawMany(g, [{ ...base, d0, d1, X, top, h: across, clip: box }]);
+    g.strokeStyle = "#d2d6db"; g.strokeRect(box[0] + 0.5, box[1] + 0.5, box[2] - 1, box[3] - 1);
+    if (hover != null) {
+      const x = Math.round(X(hover)) + 0.5;
+      g.strokeStyle = "rgba(163,22,49,.8)"; g.beginPath(); g.moveTo(x, top); g.lineTo(x, top + across); g.stroke();
+    }
+    g.restore();
+    hRuler(g, 0, 0, W, d0, d1, X);
+    g.strokeStyle = "#d2d6db"; g.beginPath(); g.moveTo(0, RULER - 0.5); g.lineTo(W, RULER - 0.5); g.stroke();
+    if (hover != null) tag(g, hover.toFixed(2), X(hover), RULER / 2, RULER - 8);
+    return;
+  }
+
+  if (view === "vertical") {
+    const Y = d => PAD - sc.scrollTop + (d - P.top) * pm;
+    const left = RW - sc.scrollLeft;
+    const d0 = Math.max(P.top, P.top + (sc.scrollTop - PAD) / pm);
+    const d1 = Math.min(P.bottom, P.top + (sc.scrollTop + H - PAD) / pm);
+    const box = [left, Y(P.top), across, lenM() * pm];
+    g.save(); g.beginPath(); g.rect(RW, 0, W - RW, H); g.clip();
+    g.fillStyle = "#fff"; g.fillRect(...box);
+    tiles.drawMany(g, [{ ...base, upright: true, d0, d1, Y, left, h: across, clip: box }]);
+    g.strokeStyle = "#d2d6db"; g.strokeRect(box[0] + 0.5, box[1] + 0.5, box[2] - 1, box[3] - 1);
+    if (hover != null) {
+      const y = Math.round(Y(hover)) + 0.5;
+      g.strokeStyle = "rgba(163,22,49,.8)"; g.beginPath(); g.moveTo(left, y); g.lineTo(left + across, y); g.stroke();
+    }
+    g.restore();
+    // the ruler down the left
+    g.fillStyle = BG; g.fillRect(0, 0, RW, H);
+    g.strokeStyle = "#d2d6db"; g.beginPath(); g.moveTo(RW - 0.5, 0); g.lineTo(RW - 0.5, H); g.stroke();
+    const step = gridStep(pm, 40);
+    g.font = `11px ${MONO}`; g.textAlign = "right"; g.textBaseline = "middle";
+    g.strokeStyle = "#9aa1a9"; g.fillStyle = "#3a4048";
+    for (let i = Math.ceil(d0 / step - 1e-9); i * step <= d1 + 1e-9; i++) {
+      const d = i * step, y = Math.round(Y(d)) + 0.5;
+      g.beginPath(); g.moveTo(RW - 6, y); g.lineTo(RW, y); g.stroke();
+      g.fillText(String(+d.toFixed(1)), RW - 9, y);
+    }
+    if (hover != null) tag(g, hover.toFixed(1), RW / 2 - 2, Y(hover), 16);
+    return;
+  }
+
+  // stacked rows
+  const r = rowsNow(), rh = rowH();
+  const i0 = Math.max(0, Math.floor((sc.scrollTop - PAD) / rh));
+  const i1 = Math.min(r.n - 1, Math.floor((sc.scrollTop + H - PAD) / rh));
+  const bands = [], rows = [];
+  for (let i = i0; i <= i1; i++) {
+    const y = PAD + i * rh - sc.scrollTop;
+    const d0 = P.top + i * r.perRow, d1 = Math.min(P.bottom, d0 + r.perRow);
+    const X = d => PAD + (d - d0) * pm;
+    const box = [PAD, y + RULER, (d1 - d0) * pm, across];
+    g.fillStyle = "#fff"; g.fillRect(...box);
+    bands.push({ ...base, d0, d1, X, top: y + RULER, h: across, clip: box });
+    rows.push({ y, d0, d1, X, box });
+  }
+  tiles.drawMany(g, bands);
+  for (const w of rows) {
+    g.strokeStyle = "#d2d6db"; g.strokeRect(w.box[0] + 0.5, w.box[1] + 0.5, w.box[2] - 1, w.box[3] - 1);
+    hRuler(g, w.y, PAD, PAD + w.box[2], w.d0, w.d1, w.X);
+    if (hover != null && hover >= w.d0 && hover <= w.d1) {
+      const x = Math.round(w.X(hover)) + 0.5;
+      g.strokeStyle = "rgba(163,22,49,.8)"; g.beginPath(); g.moveTo(x, w.box[1]); g.lineTo(x, w.box[1] + across); g.stroke();
+      tag(g, hover.toFixed(2), w.X(hover), w.y + RULER / 2, RULER - 8);
+    }
+  }
+}
+
+// the depth at a point of the window, or null off the printout
+function depthAt(clientX, clientY) {
+  if (!P) return null;
+  const R = sc.getBoundingClientRect(), x = clientX - R.left, y = clientY - R.top;
+  if (x < 0 || y < 0 || x > R.width || y > R.height) return null;
+  let d = null;
+  if (view === "run") { if (y >= RULER) d = P.top + (sc.scrollLeft + x - PAD) / ppm(); }
+  else if (view === "vertical") { if (x >= RW) d = P.top + (sc.scrollTop + y - PAD) / ppm(); }
+  else {
+    const r = rowsNow(), rh = rowH(), yy = sc.scrollTop + y - PAD, i = Math.floor(yy / rh);
+    if (i >= 0 && i < r.n && yy - i * rh <= RULER + wpt() * k && x >= PAD) {
+      const into = (x - PAD) / ppm();
+      if (into <= r.perRow) d = P.top + i * r.perRow + into;
+    }
+  }
+  return d != null && d >= P.top && d <= P.bottom ? d : null;
+}
+
+function noteText() {
+  const note = $("note");
+  if (!D) { note.hidden = true; return; }
+  note.hidden = false;
+  const keys = (view === "run" ? " ← → move along the log;" : " ← → and Page Up / Down move through the log;")
+    + " ↑ ↓ step through the logs in the Lab; Ctrl or ⌘ and the wheel zoom; double-click fits.";
+  if (!P) {
+    note.innerHTML = "No printout for this log yet. In the Lab, <b>Printouts folder…</b> names the folder that "
+      + "holds them, or <b>Add printout PDF</b> (LogViewer: File &gt; Print, Microsoft Print to PDF, All, "
+      + "Page Breaks off)." + keys;
+    return;
+  }
+  const c = P.check || {};
+  note.innerHTML = `Printout: <b>${P.log_pages}</b> of ${P.pages} pages, stitched by their depth labels`
+    + (c.labels ? `; ${c.labels} labels, median ${c.median_m} m from their depth` : "")
+    + (P.gaps && P.gaps.length ? `; <b>gaps</b> at ${P.gaps.map(x => x.join("–")).join(", ")} m` : "")
+    + "." + keys;
+}
+
+// ---- which log: the one the Lab has selected ----
+async function load(id) {
+  if (!id) { $("title").textContent = "No log given"; return; }
+  let out;
+  try {
+    const r = await fetch("/api/wellsight-view?id=" + encodeURIComponent(id));
+    out = await r.json();
+    if (!r.ok) throw new Error(out.error || r.status);
+  } catch (e) {
+    $("title").textContent = "This log is not loaded";
+    $("sub").textContent = String(e.message || e) + " — drop the file on the Lab again.";
+    return;
+  }
+  const sameLog = id === ID && P;
+  const was = sameLog ? centerDepth() : null;
+  ID = id; D = out.payload; P = out.printout || null;
+  if (P && part === "curves" && !P.curves_pt) part = "all";
+  try { history.replaceState(null, "", "?id=" + encodeURIComponent(ID)); } catch (e) { /* file: */ }
+  document.title = (D.well || D.file) + " — printout";
+  $("title").textContent = D.well || D.file;
+  $("sub").textContent = [D.file, P && `${P.log_pages} of ${P.pages} pages stitched`,
+                          `${D.top}–${D.bottom} m ${D.axis || ""}`.trim(), D.scale].filter(Boolean).join(" · ");
+  const a = $("pdflink");
+  a.hidden = !P;
+  pdfHref();
+  if (!P) { $("spacer").style.width = $("spacer").style.height = "0px"; draw(); syncUI(); return; }
+  if (fit) fitNow(was);
+  else if (was != null) setK(k, was);
+  else { setK(k, P.top); sc.scrollLeft = 0; sc.scrollTop = 0; }
+}
+function pdfHref() {
+  if (!P) return;
+  $("pdflink").href = "/api/wellsight-strip.pdf?id=" + encodeURIComponent(ID)
+    + (part === "all" ? "&part=all" : "");
+}
+
+// ---- docking: Vertical puts the window down one side of the screen ----
+function lab() {
+  try { return window.opener && !window.opener.closed ? window.opener : null; }
+  catch (e) { return null; }
+}
+function dock(side) {
+  const o = lab();
+  const chrome = Math.max(0, window.outerWidth - window.innerWidth);
+  // the printout at its printed size, its ruler and a scrollbar's room
+  const want = RW + (P ? wpt() : 420) * PX_PER_PT + PAD + 20 + chrome;
+  let labX = 0, labW = screen.availWidth;
+  try { if (o) { labX = o.screenX; labW = o.outerWidth; } } catch (e) { /* not ours to read */ }
+  const r = dockRect(screen, labX, labW, want, side || dockSide);
+  if (!undock) undock = { x: window.screenX, y: window.screenY, w: window.outerWidth, h: window.outerHeight };
+  dockSide = r.side;
+  try { window.resizeTo(r.w, r.h); window.moveTo(r.x, r.y); } catch (e) { /* the browser said no */ }
+  syncUI();
+}
+function undockNow() {
+  if (!undock) return;
+  const u = undock;
+  undock = null;
+  try { window.resizeTo(u.w, u.h); window.moveTo(u.x, u.y); } catch (e) { /* the browser said no */ }
+}
+
+// ---- controls ----
+function setView(v) {
+  if (!VIEWS.includes(v)) return;
+  const mid = P ? centerDepth() : null;
+  const was = view;
+  view = v;
+  try { localStorage.setItem("f2c.printout.view", v); } catch (e) { /* not kept */ }
+  if (v === "vertical" && was !== "vertical") dock();
+  else if (was === "vertical" && v !== "vertical") undockNow();
+  if (fit) fitNow(mid); else setK(k, mid);
+}
+for (const b of document.querySelectorAll("#views button")) b.addEventListener("click", () => setView(b.dataset.v));
+for (const b of document.querySelectorAll("#parts button")) b.addEventListener("click", () => {
+  if (b.dataset.p === part) return;
+  const mid = P ? centerDepth() : null;
+  part = b.dataset.p;
+  try { localStorage.setItem("f2c.printout.part", part); } catch (e) { /* not kept */ }
+  pdfHref();
+  if (fit) fitNow(mid); else setK(k, mid);
+});
+$("fit").addEventListener("click", () => {
+  if (fit) { fit = false; syncUI(); return; }
+  fitNow(P ? centerDepth() : null);
+});
+$("zoom").addEventListener("input", () => { if (!P) return; fit = false; setK(sliderToK(Number($("zoom").value))); });
+$("asprint").addEventListener("click", () => { if (!P) return; fit = false; setK(PX_PER_PT); });
+$("dockL").addEventListener("click", () => dock("left"));
+$("dockR").addEventListener("click", () => dock("right"));
+
+// ---- mouse: hover reads the depth, drag moves, Ctrl/⌘ + wheel zooms, double-click fits ----
+let drag = null;
+sc.addEventListener("mousedown", e => {
+  if (e.button !== 0 || !P) return;
+  drag = { x: e.clientX, y: e.clientY, sl: sc.scrollLeft, st: sc.scrollTop };
+  sc.classList.add("drag");
+  e.preventDefault();
+});
+window.addEventListener("mousemove", e => {
+  if (!P) return;
+  if (drag) {
+    sc.scrollLeft = drag.sl - (e.clientX - drag.x);
+    sc.scrollTop = drag.st - (e.clientY - drag.y);
+  }
+  const d = depthAt(e.clientX, e.clientY);
+  if (d !== hover) { hover = d; draw(); }
+});
+window.addEventListener("mouseup", () => { drag = null; sc.classList.remove("drag"); });
+sc.addEventListener("mouseleave", () => { if (!drag) { hover = null; draw(); } });
+sc.addEventListener("dblclick", () => fitNow(P ? centerDepth() : null));
+sc.addEventListener("scroll", draw);
+sc.addEventListener("wheel", e => {
+  if (!P) return;
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    const at = depthAt(e.clientX, e.clientY);
+    const R = sc.getBoundingClientRect();
+    fit = false;
+    const nk = Math.max(minK(), Math.min(maxK(), k * Math.pow(1.0015, -e.deltaY)));
+    if (at == null || view === "stack") { setK(nk, at); return; }
+    k = nk; layout();
+    // the depth under the pointer stays under it
+    if (view === "run") sc.scrollLeft = PAD + (at - P.top) * ppm() - (e.clientX - R.left);
+    else sc.scrollTop = PAD + (at - P.top) * ppm() - (e.clientY - R.top);
+    syncUI();
+    return;
+  }
+  // a run with nothing to scroll up and down: the wheel moves along the log
+  if (view === "run" && sc.scrollHeight <= sc.clientHeight + 1 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    e.preventDefault();
+    sc.scrollLeft += e.deltaY;
+  }
+}, { passive: false });
+let resizeT = 0;
+new ResizeObserver(() => {
+  clearTimeout(resizeT);
+  resizeT = setTimeout(() => {
+    if (!P) { draw(); return; }
+    const mid = centerDepth();
+    if (fit) fitNow(mid); else setK(k, mid);
+  }, 60);
+}).observe(sc);
+
+// ---- the Lab: it says which log to show; the arrow keys ask it for the next ----
+window.addEventListener("message", ev => {
+  if (ev.origin !== location.origin) return;
+  const d = ev.data || {};
+  if (d.type === "printout:show" && d.id && (d.id !== ID || (d.rev || "") !== REV || !D)) {
+    REV = d.rev || "";
+    load(d.id);
+  }
+});
+document.addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== "range") return;
+  if (P && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "PageUp" || e.key === "PageDown")) {
+    e.preventDefault();
+    const fwd = e.key === "ArrowRight" || e.key === "PageDown" ? 1 : -1;
+    const page = e.key === "PageUp" || e.key === "PageDown";
+    if (view === "run") sc.scrollLeft += fwd * vw() * (page ? 0.9 : 0.25);
+    else if (view === "vertical") sc.scrollTop += fwd * vh() * (page ? 0.9 : 0.25);
+    else sc.scrollTop += fwd * (page ? vh() * 0.9 : rowH());
+    return;
+  }
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  const o = lab();
+  if (!o) return;
+  e.preventDefault();
+  o.postMessage({ type: "printout:nav", dir: e.key === "ArrowDown" ? 1 : -1 }, location.origin);
+});
+syncUI();
+load(ID).then(() => {
+  // opened on Vertical: down the side of the screen straight away
+  if (view === "vertical") { dock(); if (P) fitNow(null); }
+  const o = lab();
+  if (o) o.postMessage({ type: "printout:ready" }, location.origin);
+});
+</script>
+</body>
+</html>

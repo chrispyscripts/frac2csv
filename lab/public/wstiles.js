@@ -1,5 +1,6 @@
 // The printout under a WellSight log's curves, drawn in pieces ("tiles").
-// Shared by the Lab's log pane and the stacked window (logstack.html).
+// Shared by the Lab's log pane, the stacked window (logstack.html) and the
+// printout window (printout.html).
 //
 // The stitched printout is one long page; the app renders the piece a view
 // needs at the scale it needs. Zooming used to grey it out: every step of
@@ -62,13 +63,28 @@ function WsTiles(onload) {
   //   printout is stretched to it, else 0 (its own proportions). across is
   //   [x0, x1], the column of the printout to show (points across the
   //   strip); without it, the curve track.
-  // One manager draws one band: a draw marks the tiles it needs and drops the
-  // rest from the queue, so two bands sharing one would undo each other.
-  function draw(g, o) {
-    const P = o.P, top = P.top, bot = P.bottom;
+  //   upright: depth runs down, as printed, from Y(d0) to Y(d1), the band h
+  //   wide from left (Y and left in place of X and top).
+  // A draw marks the tiles it needs and drops the rest from the queue, so
+  // the bands of one frame go in one call: drawMany (the printout window's
+  // rows); two draw() calls on one manager would undo each other.
+  function draw(g, o) { drawMany(g, [o]); }
+  function drawMany(g, list) {
     for (const t of tiles.values()) t.want = false;
+    for (const o of list) {
+      // clip: [x, y, w, h], the band's own box, so a tile that runs past
+      // the band's ends (tiles are cut on their own grid) stays inside it
+      if (!o.clip) { band(g, o); continue; }
+      g.save(); g.beginPath(); g.rect(o.clip[0], o.clip[1], o.clip[2], o.clip[3]); g.clip();
+      band(g, o);
+      g.restore();
+    }
+    finish();
+  }
+  function band(g, o) {
+    const P = o.P, top = P.top, bot = P.bottom;
     const a0 = Math.max(o.d0, top), b0 = Math.min(o.d1, bot);
-    if (!(b0 > a0) || !(o.pxPerM > 0)) { finish(); return; }
+    if (!(b0 > a0) || !(o.pxPerM > 0)) return;
     const part = o.across ? `&x0=${o.across[0]}&x1=${o.across[1]}` : "";
     const base = `/api/wellsight-strip?id=${encodeURIComponent(o.id)}${part}`;
     const rev = (P.file || "") + ":" + P.height_pt + ":" + (o.across ? o.across.join("-") : "c");
@@ -77,11 +93,12 @@ function WsTiles(onload) {
     const ovW = o.ovW || OV_W;
     const ovPpm = Math.min(400, OV_LEN / Math.max(1, bot - top));
     const ov = get(`${o.id}:${rev}:ov`, `${base}&d0=${top}&d1=${bot}&ppm=${ovPpm.toFixed(4)}&w=${ovW}`, true);
-    // a picture covering depths a..b, turned a quarter left: depth runs across
+    // a picture covering depths a..b: as printed (upright), or turned a
+    // quarter left, depth running across
     const blit = (img, a, b, sy0, sy1) => {
       g.save();
-      g.translate(o.X(a), o.top + o.h);
-      g.rotate(-Math.PI / 2);
+      if (o.upright) g.translate(o.left, o.Y(a));
+      else { g.translate(o.X(a), o.top + o.h); g.rotate(-Math.PI / 2); }
       if (sy0 == null) g.drawImage(img, 0, 0, o.h, (b - a) * o.pxPerM);
       else g.drawImage(img, 0, sy0, img.naturalWidth, sy1 - sy0, 0, 0, o.h, (b - a) * o.pxPerM);
       g.restore();
@@ -91,12 +108,13 @@ function WsTiles(onload) {
       blit(ov.img, a0, b0, f(a0), f(b0));
     } else {
       g.fillStyle = "#f4f5f7";
-      g.fillRect(o.X(a0), o.top, (b0 - a0) * o.pxPerM, o.h);
+      if (o.upright) g.fillRect(o.left, o.Y(a0), o.h, (b0 - a0) * o.pxPerM);
+      else g.fillRect(o.X(a0), o.top, (b0 - a0) * o.pxPerM, o.h);
     }
     const ppmDev = o.pxPerM * o.dpr;
     const acrossDev = o.w || o.h * o.dpr;
     // sharp enough already: no tiles
-    if (ov.ok && ppmDev <= ovPpm * 1.05 && acrossDev <= ovW * 1.05) { finish(); return; }
+    if (ov.ok && ppmDev <= ovPpm * 1.05 && acrossDev <= ovW * 1.05) return;
     const L = level(ppmDev);
     const T = 1024 / L;                                   // metres per tile, ~1024 px long
     const wq = o.w ? `&w=${Math.round(o.w)}` : "";
@@ -106,7 +124,6 @@ function WsTiles(onload) {
                     `${base}&d0=${a.toFixed(3)}&d1=${b.toFixed(3)}&ppm=${L.toFixed(4)}${wq}`);
       if (t.ok) blit(t.img, a, b);
     }
-    finish();
   }
   function finish() {
     // queued tiles nobody wants any more go; the rest are fetched in order
@@ -115,5 +132,5 @@ function WsTiles(onload) {
     trim();
     pump();
   }
-  return { draw };
+  return { draw, drawMany };
 }
