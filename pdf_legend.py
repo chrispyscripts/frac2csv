@@ -413,7 +413,7 @@ _QUALIFIERS = {"thru", "through", "casing", "cased", "open", "hole", "memory", "
                "old", "wireline", "mwd", "lwd", "total", "1", "2", "3"}
 
 
-# a well's location in a caption: an LSD and section ("3-36", "14-27"), a
+# a well's location in a caption: an LSD and section ("9-17", "11-22"), a
 # full location (LSD-section-township-range, "ll-ss-ttt-rr" or "ll-ss-ttt-rrWm")
 # or one with an event ("1ee/ll-ss-ttt-rr"). A range is not one: "0-10",
 # "10-1000" (a scale's ends)
@@ -430,7 +430,7 @@ _SLOT2 = re.compile(r"[A-Z]{1,2}\d{1,2}[A-Z]{1,2}\d{1,2}(?:-\d{1,2})?|\d{1,2}[A-
 
 
 def _place(word, first):
-    """a word that is a well's location. An LSD and section alone ("3-36")
+    """a word that is a well's location. An LSD and section alone ("9-17")
     only heads a caption: after a name, two numbers are a range ("Res 2-20").
     A pad well's slot ("A07", "K02P03") only heads one, and is no curve's own
     name ("C1", "C3")"""
@@ -447,7 +447,7 @@ def _place(word, first):
 
 
 def _named_by_place(name):
-    """a curve's name beside a well's location ("3-36 MWD Gamma", "Gamma
+    """a curve's name beside a well's location ("9-17 MWD Gamma", "Gamma
     1ee/ll-ss-ttt-rr", "<well name> ll-ss-ttt-rr MWD Gamma"): the curve's
     words, after the location (or before it when nothing follows), when
     they are a known curve and hold no number; else None"""
@@ -474,7 +474,7 @@ def _caption_name(text):
             and V.curve(re.sub(r"\s+\d+$", "", name.strip()))["key"]:
         pass                    # a known curve with a number in its name and a unit: "Gamma 180 (API)"
     elif _NOTE.search(name or "") and not re.search(r"\d\w*\s*-\s*\d", unit or "") and _named_by_place(name):
-        placed = _named_by_place(name)  # a known curve beside a well's location: "3-36 MWD Gamma", "14-27 Gamma (API)"
+        placed = _named_by_place(name)  # a known curve beside a well's location: "9-17 MWD Gamma", "11-22 Gamma (API)"
     elif not name or NUMBER.match(name) or _NOTE.search(name) or re.search(r"\d\w*\s*-\s*\d", unit or ""):
         return None             # a note: a reading or range in the name, or a range for a unit ("60s - 1200 units")
     if re.search(r"[=:]|--\s*$|\S\s{2,}\d+(\.\d+)?$|\s0$", name):

@@ -403,7 +403,7 @@ class Legend(unittest.TestCase):
     def test_a_curve_named_with_its_well_s_location_is_a_caption(self):
         # a second well's gamma captioned with its location (made-up ones
         # here); two numbers after a name are a range, a note's
-        self.assertEqual(L._caption_name("3-36 MWD Gamma")[2], "gamma")
+        self.assertEqual(L._caption_name("9-17 MWD Gamma")[2], "gamma")
         self.assertEqual(L._caption_name("Gamma 100/1-2-3-4W5/00")[2], "gamma")
         self.assertEqual(L._caption_name("Somewell 1-2-3-4 MWD Gamma")[2], "gamma")
         self.assertEqual(L._caption_name("1-2-3-4W5 Gamma (API)")[1:], ("API", "gamma"))
