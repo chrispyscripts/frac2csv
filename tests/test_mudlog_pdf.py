@@ -592,6 +592,18 @@ class Lines(unittest.TestCase):
         self.assertEqual(M._offset(main, [[m[0]] for m in main]), 0)
         self.assertIsNone(M._offset(main, [[0.37 * i % 1.3 - 0.61] for i in range(20)]))
 
+    def test_a_long_stretch_under_the_scale_is_read_in_time(self):
+        # a line wrapped under its scale from the top of the log, held flat
+        # (junk under a scale, not a line): counting the stretch again at
+        # each reading took 2.5 s for 6,000 rows and a 30-page log over 15
+        # minutes; counted once, 20,000 rows take a fraction of a second
+        import time
+        t = time.time()
+        got = M.read_one_line([[0.8]] * 20000, 0, 150, k0=-1)
+        self.assertLess(time.time() - t, 3.0)
+        self.assertEqual(len(got), 20000)
+        self.assertAlmostEqual(got[-1][0], -30.0)
+
     def test_fill(self):
         self.assertEqual(M._fill([1.0, None, None, 4.0], 0, 0.1), [1.0, 2.0, 3.0, 4.0])
         self.assertEqual(M._fill([1.0] + [None] * 30 + [4.0], 0, 0.1)[5], None)

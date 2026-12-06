@@ -2597,6 +2597,13 @@ def read_one_line(series, left, right, moves=None, under=False, nulls=(), dives=
     p_null = (NULL - left) / (right - left) if right != left else None
     null_run = null_along = 0
     drawn_under = False                      # (k -1 from a wrap drawn under the scale)
+
+    def in_top(j):
+        return j not in junk and any(q >= 0.5 for q in series[j] or ())
+    # rows with the line drawn in the top half, summed down the log once it
+    # first runs under the scale: a long stretch under it is counted at once
+    # (row by row at each reading it took a 30-page log over 15 minutes)
+    tops = None
     for i, ps in enumerate(series):
         if k != -1:
             drawn_under = False
@@ -2606,7 +2613,13 @@ def read_one_line(series, left, right, moves=None, under=False, nulls=(), dives=
             under_since = i - 1 if under_since is None else under_since
             # (the last 1 m; the log's own "no reading" drawn flat is no part of it)
             top_ps = [q for j in range(max(under_since, i - 10), i) if j not in junk for q in series[j] or () if q >= 0.5]
-            drawn = sum(1 for j in range(under_since, i) if j not in junk and any(q >= 0.5 for q in series[j] or ()))
+            if tops is None:
+                tops = [0]
+                for j in range(len(series)):
+                    tops.append(tops[-1] + in_top(j))
+            # (under from the very first row, the row before it is the last
+            # row, as it always was)
+            drawn = tops[i] - tops[under_since] if under_since >= 0 else tops[i] + in_top(under_since)
             if not under and i - under_since > 10 and top_ps and max(top_ps) - min(top_ps) > 0.03 \
                     and drawn >= 0.7 * (i - under_since):    # (a line drawn all along, not junk's bits)
                 k, under_since = 0, None         # junk under a scale from nothing sits flat: a line
