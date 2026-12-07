@@ -120,6 +120,8 @@
       Drop survey report PDFs or CSV / TXT tables here <b>or click</b>
     </div>
     <input type="file" id="file" multiple accept=".pdf,.csv,.txt,.tsv" hidden>
+    <div class="f2c-filehdr"><span>Files</span>
+      <button type="button" class="f2c-clr" id="clearall" hidden>Clear all</button></div>
     <div class="list" id="list"></div>
     <div class="sidefoot">
       <div class="row">
@@ -196,11 +198,14 @@
           </table>
         </div>
       </div>
+      <!-- the picked file's PDF, under the readings, as in the Lab (toolfiles.js) -->
+      <div id="pdfpane" hidden></div>
     </div>
   </main>
 </div>
 <script src="savedialog.js"></script>
 <script src="flagwindow.js"></script>
+<script src="toolfiles.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -276,6 +281,7 @@ async function readOne(file) {
     w.err = local ? "Not read: " + e.message : "Surveys are read by the desktop app.";
   }
   w.busy = false;
+  if (!wells.includes(w)) return;          // taken out of the list while it was read
   if (w.err) w.checked = false;
   renderList();
   if (sel < 0 || !wells[sel] || !wells[sel].res) pick(wells.indexOf(w));
@@ -310,13 +316,27 @@ function renderList() {
         (c ? ` · ΔTVD ${c.tvd_max < 0.1 ? "≤ 0.1" : c.tvd_max.toFixed(1)} m` : "");
       m.title = w.file;
     }
+    t.style.flex = "1";
     t.append(nm, m);
-    d.append(cb, t);
+    d.append(cb, t, F2CFiles.del(() => removeWell(i)));
     d.addEventListener("click", () => pick(i));
     L.append(d);
   });
+  $("clearall").hidden = !wells.length;
   updateFoot();
 }
+// The Lab's × and Clear all: a file out of the list, or every file. Taking
+// out the open one empties the view, as the Lab's preview does.
+function removeWell(i) {
+  if (!wells[i]) return;
+  wells.splice(i, 1);
+  pick(F2CFiles.afterRemove(sel, i));
+}
+function clearAll() {
+  wells.length = 0;
+  pick(-1);
+}
+$("clearall").addEventListener("click", clearAll);
 function checked() { return wells.filter(w => w.res && w.checked); }
 function updateFoot() {
   const n = checked().length, ok = wells.filter(w => w.res).length;
@@ -336,15 +356,17 @@ function fmt(v, nd) {
   const t = (+v).toFixed(nd);
   return /^-0\.?0*$/.test(t) ? t.slice(1) : t;        // no "-0.00"
 }
+const pdf = F2CFiles.pane($("pdfpane"));
 function pick(i) {
   if ($("apr")) $("apr").hidden = true;
   sel = i;
   renderList();
   const w = wells[i];
+  pdf.show(w ? w._f : null, { page: 1 });
   if (!w || !w.res) {
     $("bar").hidden = $("facts").hidden = true;
     $("content").hidden = true;
-    $("empty").hidden = false;
+    $("empty").hidden = !!(w && F2CFiles.isPdf(w._f));     // a PDF not read: its pages instead
     $("warns").innerHTML = w && w.err ? `<div>${esc(w.file)}: ${esc(w.err)}</div>` : "";
     return;
   }

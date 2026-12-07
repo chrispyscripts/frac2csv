@@ -292,13 +292,30 @@ def _page_tables(page, words=None):
     return _tables_from_words(words)
 
 
+def _data_row(ws):
+    """a row of a station table: four numbers or more, and mostly numbers. A
+    note written as a sentence carries numbers too — "Surface: 437.63 N,
+    60.29 E of Sec 19 (NAD 27: ...)" over a report's first station (#857) —
+    and taken for a station it broke the table's rising depths, so the
+    whole page was dropped."""
+    n = sum(1 for w in ws if _isnum(w[4]))
+    return n >= 4 and n >= 0.5 * len(ws)
+
+
+def _note_row(ws):
+    """a label or note between a table's rows: "KOP", "Casing Shoe Tie In",
+    "Total Depth (504.43 N, 232 E of Sec 19)" — words, mostly"""
+    n = sum(1 for w in ws if _isnum(w[4]))
+    return n == 0 and len(" ".join(w[4] for w in ws)) < 40 or (n < 4 and n < 0.5 * len(ws))
+
+
 def _tables_from_words(words):
     rows = _rows(words)
     out = []
     i = 0
     while i < len(rows):
         y, ws = rows[i]
-        if sum(1 for w in ws if _isnum(w[4])) < 4:
+        if not _data_row(ws):
             i += 1
             continue
         # a block of data rows (label rows such as "KOP" may sit between)
@@ -306,11 +323,9 @@ def _tables_from_words(words):
         block = []
         while j < len(rows):
             yy, wws = rows[j]
-            n = sum(1 for w in wws if _isnum(w[4]))
-            if n >= 4:
+            if _data_row(wws):
                 block.append(rows[j])
-            elif n == 0 and len(" ".join(w[4] for w in wws)) < 40 and block and \
-                    yy - block[-1][0] < 30:
+            elif _note_row(wws) and block and yy - block[-1][0] < 30:
                 pass                                   # a label between rows
             else:
                 break
@@ -318,8 +333,18 @@ def _tables_from_words(words):
         cols = _columns(block)
         if len(cols) >= 3:
             top = block[0][0]
-            head = [w for (yy, wws) in rows if top - 50 < yy < top - 1 for w in wws
-                    if not _isnum(w[4]) or re.fullmatch(r"\(?\d+\s*m\)?", w[4])]
+            # a note written over the first station ("Surface: 437.63 N, ...",
+            # #857) sits between the header and the rows: the header is looked
+            # for above it, and the note's words are not the header's
+            k, skip = i, set()
+            while k > 0 and not _data_row(rows[k - 1][1]) and block[0][0] - rows[k - 1][0] < 40 \
+                    and any(_isnum(w[4]) for w in rows[k - 1][1]):
+                k -= 1
+                skip.add(k)
+            if skip and k > 0:
+                top = rows[k - 1][0] + 12      # as if the rows followed the header
+            head = [w for kk, (yy, wws) in enumerate(rows) if kk not in skip and top - 50 < yy < top - 1
+                    for w in wws if not _isnum(w[4]) or re.fullmatch(r"\(?\d+\s*m\)?", w[4])]
             labels = {k: [] for k in range(len(cols))}
             for w in head:
                 xc = (w[0] + w[2]) / 2
@@ -449,12 +474,25 @@ def _same_bores(tables):
     return tables
 
 
+_LEG = re.compile(r"^[ \t]*Survey[ \t]*:[ \t]*(.*\b(?:Leg|Lateral|Sidetrack|ST[ \t]*\d|Bore|Hole)\b.*?)[ \t]*$",
+                  re.I | re.M)
+
+
+def _leg(text):
+    """the leg a page's survey heading names: "Survey: Final Surveys Leg 2"
+    on the cover of each leg's tables, whose own pages leave the Wellbore
+    label empty (#856: a two-leg horizontal's Leg 2 stations were read in
+    among Leg 1's)"""
+    m = _LEG.search(text or "")
+    return re.sub(r"\s+", " ", m.group(1)).strip() if m else None
+
+
 def _tables_by_bore(doc, texts, words=None):
     """every page's station tables, each tagged with the wellbore its page
     names (a page that names none goes on with the one before it)"""
     out, bore = [], None
     for i, p in enumerate(doc):
-        bore = _bore(texts[i]) or bore
+        bore = _bore(texts[i]) or _leg(texts[i]) or bore
         for t in _page_tables(p, words[i] if words is not None else None):
             t["bore"] = bore
             out.append(t)
@@ -502,6 +540,17 @@ def read_pdf(data, name="survey.pdf"):
     fam = {}
     for t in tables:
         fam.setdefault((t["sig"], t["bore"]), []).append(t)
+    # a table with no column names belongs to a family only as the run-on
+    # of a named one before it (the next page of the station table), not as
+    # a drilling summary that happens to have as many columns (#856)
+    for k, ts in fam.items():
+        if any(not t["guessed"] for t in ts):
+            keep, named = [], False
+            for t in ts:
+                named = named or not t["guessed"]
+                if named:
+                    keep.append(t)
+            fam[k] = keep
     best = max(fam.values(), key=lambda ts: (sum(len(t["rows"]) for t in ts),
                                              len(ts[0]["sig"])))
     bore = best[0]["bore"]
@@ -521,6 +570,11 @@ def read_pdf(data, name="survey.pdf"):
     extra = []
     for t in tables:
         if any(t is b for b in best):
+            continue
+        # a table with no column names is no help where the station table
+        # has them: #856's drilling summaries (BHA meterage, daily depths)
+        # came in as stations at 2, 6 and 7 m, inclinations of 10 and 165
+        if t["guessed"] and not best[0]["guessed"]:
             continue
         for r in t["rows"]:
             k = next((i for i, m in enumerate(mds) if m > r["md"]), None)
@@ -548,6 +602,8 @@ def read_pdf(data, name="survey.pdf"):
                         "the file name's is used.")
     uwi = in_name or in_text
     well = _first(r"^\s*Well(?:\s*Name)?\s*:\s*(.+)$", text)
+    if well and re.fullmatch(r"[A-Za-z .]+:", well):
+        well = None                    # the next label, not a name (#856: "Geo Datum:")
     vs_az = _first(r"Vertical Section (?:at|Azimuth\s*:?)\s*([\d.]+)", text)
     final = re.search(r"\bfinal\b", text[:3000], re.I) is not None
     return _finish(stations, units, name, uwi, well, "pdf", warnings,

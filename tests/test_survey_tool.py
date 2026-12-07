@@ -328,3 +328,99 @@ class Scanned(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _page_of_rows(doc, rows, head_y=120, first_y=None, notes=None, top_note=None, cover=None):
+    """one made-up table page: three header lines, an optional note over the
+    first station, rows right-aligned 10.5 pt apart, note lines between"""
+    import fitz
+    if cover:
+        p = doc.new_page(width=612, height=792)
+        p.insert_text((72, 90), cover, fontsize=12)
+    p = doc.new_page(width=612, height=792)
+    p.insert_text((72, 60), "Wellbore:", fontsize=8)
+    # the rows right under the header, or a note's height lower with one
+    first_y = first_y or head_y + (67 if top_note else 32)
+    right = [70, 117, 170, 220]
+    heads = [("Measured", "Depth", "Meters"), ("Incl", "Angle", "Deg"), ("Drift", "Direction", "Deg"),
+             ("True", "Vertical", "Depth")]
+    for line, yy in zip(range(3), (head_y, head_y + 10, head_y + 20)):
+        for r, h in zip(right, heads):
+            w = fitz.get_text_length(h[line], fontsize=7)
+            p.insert_text((r - w, yy), h[line], fontsize=7)
+    if top_note:
+        p.insert_text((40, first_y - 15), top_note, fontsize=7)
+    y = first_y
+    for k, row in enumerate(rows):
+        if notes and k in notes:
+            p.insert_text((40, y), notes[k], fontsize=7)
+            y += 10.5
+        for r, v in zip(right, row):
+            t = f"{v:.2f}"
+            w = fitz.get_text_length(t, fontsize=7)
+            p.insert_text((r - w, y), t, fontsize=7)
+        y += 10.5
+
+
+def _rows_mc(raw):
+    p = st.min_curvature(stations(raw))
+    return [(s["md"], s["inc"], s["azi"], s["tvd"]) for s in p]
+
+
+class ReportNotes(unittest.TestCase):
+    """Notes written in among a report's stations (made-up wells and numbers)."""
+
+    def test_a_sentence_over_the_first_station_and_notes_between(self):
+        # #857: "Surface: ... (NAD 27: ...)" over the first row has numbers
+        # enough to pass for a station, and the page was dropped
+        import fitz
+        raw = [(0, 0, 0), (150, 0, 0), (160, 0.7, 200)] + [(160 + 9.5 * k, 0.7 + 1.1 * k, 70) for k in range(1, 14)]
+        doc = fitz.open()
+        _page_of_rows(doc, _rows_mc(raw), top_note="Surface: 412.50 N, 33.10 E of Sec 7 (NAD 27: 5512345.12 N, 512345.67 E)",
+                      notes={1: "Casing Shoe Tie In", 2: "First MWD Survey", 15: "Total Depth (420.10 N, 35 E of Sec 7)"})
+        got = st.read(doc.tobytes(), "made-up.pdf")
+        self.assertEqual(len(got["stations"]), len(raw))
+        self.assertEqual(got["md_range"][0], 0.0)
+        self.assertAlmostEqual(got["md_range"][1], raw[-1][0], places=2)
+
+
+class Legs(unittest.TestCase):
+    def test_each_leg_is_kept_apart(self):
+        # #856: the legs' table pages leave "Wellbore:" empty; the cover of
+        # each names it ("Survey: Final Surveys Leg 2")
+        import fitz
+        leg1 = [(0, 0, 0)] + [(100 * k, min(90, 9 * k), 10) for k in range(1, 16)]
+        leg2 = [(1100 + 50 * k, 88, 300) for k in range(1, 8)]
+        doc = fitz.open()
+        _page_of_rows(doc, _rows_mc(leg1), cover="Survey: Final Surveys Leg 1")
+        _page_of_rows(doc, _rows_mc(leg2), cover="Survey: Final Surveys Leg 2")
+        got = st.read(doc.tobytes(), "made-up.pdf")
+        self.assertEqual([s["md"] for s in got["stations"]], [r[0] for r in leg1])
+        self.assertTrue(any("2 wellbores" in w for w in got["warnings"]))
+
+
+class HeaderlessTables(unittest.TestCase):
+    def test_a_table_with_no_column_names_fills_no_gap(self):
+        # #856: the drilling summary before the survey (BHA meterage, daily
+        # depths) came in as stations at 2, 6 and 7 m
+        import fitz
+        doc = fitz.open()
+        p = doc.new_page(width=612, height=792)
+        for k, row in enumerate([(1, 1063.0, 77.31, 13.75), (2, 10.0, 10.0, 1.0), (3, 232.0, 9.19, 25.25),
+                                 (4, 322.0, 21.47, 15.0), (5, 275.0, 32.35, 8.5)]):
+            for r, v in zip((70, 117, 170, 220), row):
+                t = f"{v:.2f}"
+                p.insert_text((r - fitz.get_text_length(t, fontsize=7), 200 + 10.5 * k), t, fontsize=7)
+        raw = [(0, 0, 0)] + [(150 + 30 * k, 2 * k, 40) for k in range(12)]
+        _page_of_rows(doc, _rows_mc(raw))
+        got = st.read(doc.tobytes(), "made-up.pdf")
+        self.assertEqual([s["md"] for s in got["stations"]], [r[0] for r in raw])
+
+    def test_a_label_after_well_is_no_name(self):
+        import fitz
+        doc = fitz.open()
+        p = doc.new_page(width=612, height=792)
+        p.insert_text((72, 80), "Well:", fontsize=8)
+        p.insert_text((72, 92), "Geo Datum:", fontsize=8)
+        _page_of_rows(doc, _rows_mc([(0, 0, 0)] + [(100 * k, 3 * k, 20) for k in range(1, 8)]))
+        self.assertIsNone(st.read(doc.tobytes(), "made-up.pdf")["well"])
