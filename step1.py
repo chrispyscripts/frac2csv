@@ -34,8 +34,10 @@ SERIES_NAMES = {
 
 def detect(page):
     """Old format: image-only page tiled by >=3 full-width images.
-    New format (2018+): text info table + 1-2 large chart images."""
-    return _detect_tiled(page) or _detect_new(page)
+    New format (2018+): text info table + 1-2 large chart images.
+    Either, filed as a scan: one picture of the whole sheet (see
+    _extract_scanned)."""
+    return _detect_tiled(page) or _detect_new(page) or _detect_scanned(page)
 
 
 def _detect_tiled(page):
@@ -118,7 +120,7 @@ def _page_text(page):
 
 
 def _detect_new(page):
-    big = _big_images(page)
+    big = _big_images(page) or _strip_charts(page)
     if not big:
         return False
     t = _page_text(page)
@@ -187,6 +189,48 @@ def _big_images(page):
             out.append((rects[0].y0, im))
     out.sort(key=lambda p: p[0])
     return [im for _y, im in out]
+
+
+def _strip_charts(page):
+    """Charts cut into strips: [(rect, px per pt)] top to bottom.
+
+    The 2022 filings 01193, 01230 and 01234 (#738-#740) print the same
+    two-chart page as the 2024 ones — "Surface Chart", "Interval 1", the info
+    table as text — but each chart is a stack of some 24 strips, 2011x43 px
+    over 483x10 pt, so no image was chart-sized and all three files read
+    nothing in 127 pages. Strips of one width and left edge that run on, each
+    under the last, are one chart where they reach a chart's height."""
+    pw = page.rect.width
+    strips = []
+    for im in page.get_images(full=True):
+        if im[2] < 500 or im[3] >= 300:
+            continue
+        rects = _rects(page, im[0])
+        if not rects:
+            continue
+        r = rects[0]
+        if r.width < pw * 0.5 or r.height > 0.1 * page.rect.height:
+            continue
+        strips.append((r, im))
+    strips.sort(key=lambda s: s[0].y0)
+    groups, cur = [], []
+    for r, im in strips:
+        if cur:
+            q = cur[-1][0]
+            if abs(r.x0 - q.x0) > 1 or abs(r.width - q.width) > 1 or r.y0 > q.y1 + 1.5:
+                groups.append(cur)
+                cur = []
+        cur.append((r, im))
+    if cur:
+        groups.append(cur)
+    out = []
+    for g in groups:
+        if len(g) < 3 or sum(im[3] for _r, im in g) < 300:
+            continue
+        rect = fitz.Rect(g[0][0].x0, g[0][0].y0, g[-1][0].x1, max(r.y1 for r, _ in g))
+        sc = float(np.median([im[2] / r.width for r, im in g]))
+        out.append((rect, sc))
+    return out
 
 
 def composite(page):
@@ -440,7 +484,28 @@ def find_charts(img):
                             min(o[3], y1) - max(o[1], y0) > 0 for o in grown)]
         return (max(cands), y0, x1, y1) if cands else b
     out = sorted((widen(b) for b in grown), key=lambda b: b[1])
-    return out
+
+    # A right rule printed broken pairs short as well: 00119 p145's surface
+    # chart prints it in a grey at the darkness cut-off, (100,100,100), five
+    # pixels of it fell on the wrong side, no piece reached a tenth of the
+    # page, and the box ended at the 19:50 gridline instead — the chart's
+    # last 38 minutes were never read (Carmine, #761-#763). Charts stacked on
+    # a page share their frame's edges: a box that starts where another does
+    # but ends short of it takes the other's right edge, where that column
+    # is ink (rule, or a pen drawn down it) for nine tenths of the box's
+    # height. The grey is not dark: a column is ink where it is either.
+    ink = dark | pen | (img.sum(axis=2) < 330)
+
+    def match(b):
+        x0, y0, x1, y1 = b
+        for o in out:
+            if o is b or abs(o[0] - x0) > W * 0.01 or o[2] <= x1 + W * 0.02:
+                continue
+            col = ink[y0:y1, max(0, o[2] - 1):o[2] + 2].any(axis=1)
+            if col.size and float(col.mean()) >= 0.9:
+                return (x0, y0, o[2], y1)
+        return b
+    return [match(b) for b in out]
 
 
 def _blank_body(img):
@@ -942,6 +1007,7 @@ def _offset_channels(img, box, rpress, main_cal, samples, ta, tb, t_start,
                     "axis_frame": (float(a + b * y0), float(a + b * y1)),
                     "filled_cols": 0,
                     "ends": _held_ends(ink, v, a, b, y0, tb, sample_sec),
+                    "off_top": ar.off_top(sub, t_cols, samples),
                     # for the file-wide vote on the well's letter
                     # (pipeline._offset_well_names)
                     "offset": {"group": grp,
@@ -1879,7 +1945,8 @@ def _pen_channel(sub, cal, box, ta, tb, t_start, samples, ink, sample_sec,
             "values": v, "ticks": ntick, "coverage": cov,
             "axis_frame": (float(a + b * y0), float(a + b * y1)),
             "filled_cols": 0,
-            "ends": _held_ends(ink, v, a, b, y0, tb, sample_sec)}
+            "ends": _held_ends(ink, v, a, b, y0, tb, sample_sec),
+            "off_top": ar.off_top(sub, t_cols, samples)}
 
 
 def _casing_channels(img, box, cal, masks, samples, ta, tb, t_start, ink,
@@ -1909,17 +1976,11 @@ def _casing_channels(img, box, cal, masks, samples, ta, tb, t_start, ink,
 _COIL = re.compile(r"\bco[a-z1|]{0,3}\b.*\b(pres|circ)", re.IGNORECASE)
 
 
-def _legend_names_coil(img, box):
-    """Does a yellow swatch in this chart's legend name the coil's pressure?
-
-    The coil-tubing stages of the Shell 2017 books draw a fifth pen, yellow,
-    on the pressure axis: "Coil Pressure (MPa)" in the key inside the plot
-    (00243 p77) or "COIL #1 CIRCULATING PRESSURE" in the one under it (00198
-    p75). No colour table names yellow, so it was never read. A yellow pen
-    is not always the coil — 00100 p173 draws a yellow "Well 3" — so the
-    legend has to say so. The swatch is looked for where these books print
-    their keys: the top third of the plot, and the band under it."""
-    from PIL import Image
+def _yellow_swatches(img, box):
+    """Each yellow swatch with a label beside it in this chart's key, as
+    (lo, r0, r1, c0, c1): the page's darkest channel and the label's rows and
+    columns. Looked for where these books print their keys: the top third of
+    the plot, and the band under it."""
     x0, y0, x1, y1 = box
     a = np.asarray(img).astype(int)
     H, W = a.shape[:2]
@@ -1947,19 +2008,55 @@ def _legend_names_coil(img, box):
             if len(cs) < 12 or cs[0] > 26:
                 continue
             cs = np.split(cs, np.flatnonzero(np.diff(cs) > 25) + 1)[0]
-            piece = lo[r0:r1, cp["c1"] + 2 + cs[0]:cp["c1"] + 3 + cs[-1]].astype(float)
-            # the plot's gridlines run through an in-plot key's text
-            piece[:, (piece < 200).mean(axis=0) >= 0.7] = 255
-            mn = piece.min()
-            if mn < 250:
-                piece = np.clip((piece - mn) * 255.0 / (255.0 - mn), 0, 255)
-            piece = np.pad(piece, 6, constant_values=255)
-            # 6x for the smaller render: 00242 p72's "Coil" reads "Sou" at 4x
-            for scale in (4, 6):
-                pil = Image.fromarray(piece.astype(np.uint8))
-                pil = pil.resize((pil.width * scale, pil.height * scale), Image.LANCZOS)
-                if _COIL.search(ar.ocr_line(np.array(pil), psm=7)):
-                    return True
+            yield lo, r0, r1, cp["c1"] + 2 + cs[0], cp["c1"] + 3 + cs[-1]
+
+
+def _legend_yellow(img, box):
+    """Does this chart's key show a yellow pen? 00308 p237 and 00314 p238
+    (2021) draw "Mainline 3 (MPa)" in yellow on the pressure axis, riding
+    on the red Mainline, and their yellow is never clear of the orange that
+    blends between the two — so the plot alone never showed it as a pen, and
+    Btm Prop Conc ran along the pressures at ~700 kg/m3 (Carmine, #111, #664).
+    The key says so: see _pen_shown."""
+    return next(_yellow_swatches(img, box), None) is not None
+
+
+def _pen_shown(yel, pure, legend):
+    """Is a yellow pen drawn on this plot? "pure": its yellow clear of the
+    concentrations across a fifth of the plot's width; "key": the key shows
+    a yellow pen and it is strongly yellow across a fifth of the plot,
+    whatever runs beside it; else None. Both masks plot-cropped."""
+    if pure.size and float((pure.sum(axis=0) >= 2).mean()) >= 0.2:
+        return "pure"
+    if legend and yel.size > 0 and float((yel.sum(axis=0) >= 2).mean()) >= 0.2:
+        return "key"
+    return None
+
+
+def _legend_names_coil(img, box):
+    """Does a yellow swatch in this chart's legend name the coil's pressure?
+
+    The coil-tubing stages of the Shell 2017 books draw a fifth pen, yellow,
+    on the pressure axis: "Coil Pressure (MPa)" in the key inside the plot
+    (00243 p77) or "COIL #1 CIRCULATING PRESSURE" in the one under it (00198
+    p75). No colour table names yellow, so it was never read. A yellow pen
+    is not always the coil — 00100 p173 draws a yellow "Well 3" — so the
+    legend has to say so."""
+    from PIL import Image
+    for lo, r0, r1, c0, c1 in _yellow_swatches(img, box):
+        piece = lo[r0:r1, c0:c1].astype(float)
+        # the plot's gridlines run through an in-plot key's text
+        piece[:, (piece < 200).mean(axis=0) >= 0.7] = 255
+        mn = piece.min()
+        if mn < 250:
+            piece = np.clip((piece - mn) * 255.0 / (255.0 - mn), 0, 255)
+        piece = np.pad(piece, 6, constant_values=255)
+        # 6x for the smaller render: 00242 p72's "Coil" reads "Sou" at 4x
+        for scale in (4, 6):
+            pil = Image.fromarray(piece.astype(np.uint8))
+            pil = pil.resize((pil.width * scale, pil.height * scale), Image.LANCZOS)
+            if _COIL.search(ar.ocr_line(np.array(pil), psm=7)):
+                return True
     return False
 
 
@@ -2285,7 +2382,8 @@ def _with_legend_pens(channels, extra, lqty):
                           if clean(c) or c.get("label") == "Slurry Rate"]
 
 
-def _extract_new_chart(img, sample_sec=1.0, box=None, require_titles=False):
+def _extract_new_chart(img, sample_sec=1.0, box=None, require_titles=False,
+                       clock=None):
     """Chart with black tick labels on stacked value axes, each named by its
     own rotated title (Pressure / Rate / Concentration).
 
@@ -2296,6 +2394,8 @@ def _extract_new_chart(img, sample_sec=1.0, box=None, require_titles=False):
     its own rows only. `require_titles` refuses the page when no axis title
     can be read, which is how the caller tells this style apart from the older
     tiled charts whose tick labels are colour-keyed instead (00183).
+    `clock` is a wall-clock axis the caller has fitted already, (seconds at
+    x=0, sec/px) — a scanned page's, see _scan_clock — and is used as read.
     """
     img = np.asarray(img).astype(int)
     if box is None:
@@ -2312,7 +2412,7 @@ def _extract_new_chart(img, sample_sec=1.0, box=None, require_titles=False):
     # this font's 7-pixel digits legible; the numeric reader, tried second,
     # took "13:50" for minutes on 00180-1021 p98 and fitted a 140-second
     # stage. A "Time (min)" axis has no colons and falls straight through.
-    tcal = _clock_axis(img, x0, x1, y1)
+    tcal = clock if clock is not None else _clock_axis(img, x0, x1, y1)
     clock_axis = tcal is not None
     if tcal is None:
         tcal = ar.time_calibration(img, x0, x1, y1)
@@ -2710,8 +2810,16 @@ def _extract_new_chart(img, sample_sec=1.0, box=None, require_titles=False):
     raw_masks = ar.hue_masks(img)
     # the surface chart's: on the chemical chart orange is an additive, and
     # there is no coil pressure to blend into it (00119 p167)
-    masks = (_drop_yellow_red_blend(dict(raw_masks), img, box=(x0, y0, x1, y1))
+    # a yellow pen the key shows (00308 p237's Mainline 3): see _legend_yellow
+    key_yel = lqty == "pressure" and _legend_yellow(img, (x0, y0, x1, y1))
+    masks = (_drop_yellow_red_blend(dict(raw_masks), img, box=(x0, y0, x1, y1),
+                                    legend=key_yel)
              if lqty == "pressure" else dict(raw_masks))
+    # the yellow pen as the plot alone shows it: one only the key shows is
+    # not cleared off the orange trace (00155 p246's Btm Prop Conc steps sat
+    # on its yellow Well 3 pressure for seven minutes, and were cut and
+    # bridged as a dip), nor read as a coil's pressure (00420 p116's is
+    # "Conv Pressure Well 3", which _COIL takes for a coil)
     yel_pen = (_yellow_pen(img, raw_masks, (x0, y0, x1, y1))
                if lqty == "pressure" else None)
     samples = np.arange(int(n / sample_sec)) * sample_sec
@@ -2751,6 +2859,8 @@ def _extract_new_chart(img, sample_sec=1.0, box=None, require_titles=False):
             if f2 != fam:
                 other |= m2[y0:y1, x0:x1]
         py = _drop_fringe_blips(py, sub, other)
+        if base == "orange" and lqty == "pressure":
+            py = _drop_leaps_onto_pens(py, other, own=sub)
         if base == "orange" and yel_pen is not None:
             # the orange pen's own ink: clearly orange, or a tan pen's
             # (00227: (224,197,151)) — not the yellow's soft edge (250,203,99)
@@ -2825,7 +2935,10 @@ def _extract_new_chart(img, sample_sec=1.0, box=None, require_titles=False):
                          # axis read at the frame edges — see auto_raster
                          "axis_frame": (float(a + b * y0), float(a + b * y1)),
                          "filled_cols": tr["filled"],
-                         "ends": _held_ends(ends_ink, v, a, b, y0, tb, sample_sec)})
+                         "ends": _held_ends(ends_ink, v, a, b, y0, tb, sample_sec),
+                         "off_top": ar.off_top(
+                             sub, (ta + tb * (np.arange(sub.shape[1]) + x0)) - t_start,
+                             samples)})
         seen.add(name)
     if (lqty == "pressure" and yel_pen is not None and fits.get("pressure")
             and channels and _legend_names_coil(img, box)):
@@ -3062,7 +3175,7 @@ def _drop_fringe_blips(py, sub, other, alone=10, touch=3):
     return out
 
 
-def _drop_yellow_red_blend(masks, img, reach=2, box=None):
+def _drop_yellow_red_blend(masks, img, reach=2, box=None, legend=False):
     """Orange that belongs to a yellow line, not to the orange pen.
 
     The Shell 2017 books draw Coil Pressure in yellow, and no hue family takes
@@ -3091,7 +3204,8 @@ def _drop_yellow_red_blend(masks, img, reach=2, box=None):
     # of a green line beside an orange one — 00862 p164's two concentrations
     # run side by side for half an hour — and judged as a pen it nibbled the
     # orange curve into a saw. A pen is yellow clear of green and orange
-    # across a fifth of the plot's width at least.
+    # across a fifth of the plot's width at least — or one the key shows
+    # (legend), strongly yellow across a fifth of it: see _pen_shown.
     near_go = org | masks.get("green", np.zeros_like(org))
     k = 2
     pad = np.pad(near_go, k)
@@ -3100,10 +3214,13 @@ def _drop_yellow_red_blend(masks, img, reach=2, box=None):
         for dx in range(-k, k + 1):
             grown |= pad[k + dy:k + dy + near_go.shape[0], k + dx:k + dx + near_go.shape[1]]
     pure = yel & ~grown
+    strong = yel & (r > 200) & (g > 200) & (b < 120)
     if box is not None:
         bx0, by0, bx1, by1 = box
         pure = pure[by0:by1, bx0:bx1]
-    if pure.size == 0 or float((pure.sum(axis=0) >= 2).mean()) < 0.2:
+        strong = strong[by0:by1, bx0:bx1]
+    how = _pen_shown(strong, pure, legend)
+    if not how:
         return masks
     # Even on such a page, "yellow" beside green is that blend again: 00100
     # p173 draws a yellow Well 3 pen, and the orange Btm Prop Conc steps
@@ -3152,9 +3269,46 @@ def _drop_yellow_red_blend(masks, img, reach=2, box=None):
                     out[:H - i] |= m[i:]
             return out
         drop |= org & ((near(yel, True) & near(red, False)) | (near(red, True) & near(yel, False)))
+    if how == "key":
+        # A pen the plot alone never showed clear of the concentrations rides
+        # ON the red one: 00314 p238's Mainline 3 over its Mainline (2021).
+        # Where the two meet the red renders a dark orange-brown, (188,48,0),
+        # so nothing red flanks the blend, the rule above keeps it, and Btm
+        # Prop Conc ran along the pair at ~690 kg/m3 for most of the stage
+        # (Carmine, #664). There, orange within a few rows of the yellow line
+        # is the pair's, not the orange pen's — and so is orange beside the
+        # red pen's own ink, dark red to brown, (141,47,0): where no strong
+        # yellow lies beside it (00314 p238 before the sand, 11:58-12:08) Btm
+        # Prop Conc still ran along the pressures. The orange pen is pale
+        # beside it, tan (224,168,112), never that dark. A real Btm Prop Conc
+        # crossing the pressures loses those columns to the gap bridging.
+        # The yellow counts only where it rides on that red: 00118 p175's
+        # yellow Well 2 Backside runs alone at 20 MPa, far below its red, and
+        # the real Btm Prop Conc steps beside it from 10:40 to 10:43 were cut
+        # and bridged as a slope.
+        dark = ((r - np.maximum(g, b)) > 80) & (g < 120)
+        H = dark.shape[0]
+        by_red = dark.copy()
+        for i in range(1, _KEY_PAIR_REACH + 1):
+            by_red[i:] |= dark[:H - i]
+            by_red[:H - i] |= dark[i:]
+        strong = (yel & (r > 200) & (g > 200) & (b < 120) & by_red) | dark
+        near_y = strong.copy()
+        for i in range(1, _KEY_YELLOW_REACH + 1):
+            near_y[i:] |= strong[:H - i]
+            near_y[:H - i] |= strong[i:]
+        drop |= org & near_y
     if drop.any():
         masks["orange"] = org & ~drop
     return masks
+
+
+# rows either side of a key-shown yellow pen's line that are the pressure
+# pair's, not Btm Prop Conc's: 00314 p238's red-and-yellow pair is 6-7 rows
+# deep, the yellow on one edge
+_KEY_YELLOW_REACH = 6
+# ...and how near the red pen's ink the yellow must lie to be that pair
+_KEY_PAIR_REACH = 10
 
 
 def _yellow_pen(img, masks, box):
@@ -3202,6 +3356,71 @@ def _drop_on_yellow(py, yel, pen, near=2):
         if yel[a:b, c].any() and not pen[a:b, c].any():
             py[c] = np.nan
     return py
+
+
+def _drop_leaps_onto_pens(py, other, short=0.04, look=0.03, leap=0.2, touch=3, on=0.6,
+                          own=None):
+    """Btm Prop Conc readings that leap onto another pen and back.
+
+    Btm Prop Conc is painted under Prop Conc, and where the two coincide the
+    orange is hidden: the only orange left in such a column is the pressure
+    pen's own soft edge, and the trace took it. 2022's 01234 p100 climbed
+    from 180 kg/m3 to the 60 MPa pressure line for one column at 20:20 and
+    again at 20:38 (750 kg/m3 against a Prop Conc of 335), and the bridging
+    drew a line back down from each. A run of up to `short` of the plot's
+    width (six columns at least; 01234 p100's lasts 16 of 1,451, 00815 p106's
+    a 26-minute staircase up the pressure line of a 14-hour chart), most
+    readings in it (`on`) on another pen's ink (within `touch` rows), more
+    than `leap` of the plot's height from the curve's readings either side of
+    it (within `look` of the width) and above them, is that pen, and is
+    dropped: sand concentration climbs in steps and does not jump a fifth of
+    the plot for a minute or two. A run below the curve is kept: at a stage's
+    end the curve falls to the floor, where the other pens lie too.
+
+    `py` per-column rows (NaN where none), `other` every other pen's ink,
+    plot-cropped; `own` the curve's own ink, which is not another pen's
+    where a family takes it too: 00233 p265's tan Btm Prop Conc is in the
+    red family as well as the orange, and its two-minute hold after Prop
+    Conc stopped was "on the red pen" and dropped. -> py, NaN on the leaps."""
+    py = np.array(py, float)
+    if own is not None:
+        other = other & ~own
+    h, w = other.shape[0], len(py)
+    short, look = max(6, int(short * w)), max(40, int(look * w))
+    fin = np.flatnonzero(np.isfinite(py))
+    if not len(fin):
+        return py
+    pieces = np.split(fin, np.flatnonzero(np.diff(fin) > 1) + 1)
+    # a leap is often a few pieces near one height, a few columns apart
+    # (01234 p103: 290-294, 298-300, 308-310, 315-316): one run
+    runs = [pieces[0]]
+    for pc in pieces[1:]:
+        last = runs[-1]
+        if (pc[0] - last[-1] <= max(12, int(0.012 * w))
+                and abs(np.median(py[pc]) - np.median(py[last])) <= 0.1 * h):
+            runs[-1] = np.concatenate([last, pc])
+        else:
+            runs.append(pc)
+    out = py.copy()
+    for k, run in enumerate(runs):
+        if run[-1] - run[0] + 1 > short:
+            continue
+        lvl = float(np.median(py[run]))
+        sides = []
+        if k > 0 and run[0] - runs[k - 1][-1] <= look:
+            sides.append(py[runs[k - 1][-1]])
+        if k + 1 < len(runs) and runs[k + 1][0] - run[-1] <= look:
+            sides.append(py[runs[k + 1][0]])
+        # up from the curve on every side: a run below it is the curve
+        # coming down (a stage's end falling to the floor, where the other
+        # pens lie at zero too), not a leap onto a pen
+        if not sides or any(v - lvl <= leap * h for v in sides):
+            continue
+        on_pen = np.mean([other[max(0, int(round(py[c])) - touch):int(round(py[c])) + touch + 1, c].any()
+                          for c in run])
+        if on_pen >= on:
+            out[run[0]:run[-1] + 1] = np.nan
+    return out
 
 
 def _drop_floating_orphans(py, sub, max_len=8, gap=6, look=30):
@@ -4281,6 +4500,1082 @@ def _place_on_clock(img, info):
     return True
 
 
+# ---------------------------------------------------------------------------
+# STEP's lettered chemical chart (the 2020-2025 books): one channel per pen.
+#
+# The "Chemical Chart" under each Surface Chart stacks up to five value axes,
+# each titled with a letter ("C - Chem Conc (kg/m3)/(L/m3)", "B - Chem Conc
+# (L/m3)", "A - Chem Conc (L/m3)" on the left, "D - Clean Rate (m3/min)" on
+# the right), and prints its key UNDER the plot: each axis's pens listed
+# under a bold header carrying that axis's letter, each pen a small swatch of
+# its colour, its name and its unit. Several pens share near-identical greens
+# and greys. Read through the hue families (_extract_new_chart), one "Chem
+# Conc (green)" took whichever green ink was nearest from column to column,
+# on the innermost axis, and jumped between chemicals' lines: the spikes of
+# 00703 p223, 00828 p192 and 01057 p117 (Carmine, #728, #732, #733). 01135
+# p145 read no chemical at all (#734), 01308 p120 only the clean rate (#735).
+#
+# Here the legend says which pens there are and which axis each is drawn on,
+# every lettered ladder is fitted on its own, and each pen is traced in its
+# own colour. Pens whose colours the page does not tell apart are not guessed
+# between: on one axis they are read as one curve labelled as a mix, on two
+# axes not at all, and a note names them. Where the legend or its axes do not
+# read, the chart is read exactly as before.
+# ---------------------------------------------------------------------------
+
+def _box3(x):
+    """3x3 neighbourhood sums of an (H, W[, C]) array, edges repeated."""
+    p = np.pad(x, ((1, 1), (1, 1)) + ((0, 0),) * (x.ndim - 2), mode="edge")
+    H, W = x.shape[:2]
+    return sum(p[dy:dy + H, dx:dx + W] for dy in range(3) for dx in range(3))
+
+
+def _lettered_swatches(img, box):
+    """The colour swatches of a key printed under the plot -> [{"x", "y",
+    "w", "h", "rgb"}] in image coordinates.
+
+    A swatch is a few pixels square (5 at the 880-wide render, 9 at the
+    1375), white to its left, its entry's text starting just to its right.
+    At these sizes the JPEG blurs it into that text, so it is looked for
+    twice: as a blob of colour among the black text (a coloured pen), and as
+    a patch whose 3x3 neighbourhoods are each of one shade (a grey pen, a
+    brown the JPEG has greyed, 00703 p223's (106,84,78), or a coloured
+    swatch run into its text). Its colour is its core at its most saturated."""
+    x0, y0, x1, y1 = box
+    full = np.asarray(img).astype(float)
+    H, W = full.shape[:2]
+    top = min(H, y1 + 6)
+    a = full[top:H]
+    if a.shape[0] < 20:
+        return []
+    lo = a.min(axis=2)
+    chroma = a.max(axis=2) - lo
+    cands = []
+    col = chroma >= 40
+    for cp in (ar._components(col) or ([], []))[0]:
+        w, h = cp["c1"] - cp["c0"] + 1, cp["y1"] - cp["y0"] + 1
+        if 3 <= w <= 16 and 3 <= h <= 16 and abs(w - h) <= 3 and cp["n"] >= 0.5 * w * h:
+            cands.append((cp["c0"], cp["y0"], w, h))
+    m = _box3(a) / 9.0
+    sd = np.sqrt(np.clip(_box3(a * a) / 9.0 - m * m, 0, None)).max(axis=2)
+    # any colour: a coloured swatch the JPEG ran into its text is one blob
+    # with it, too big for a swatch, but its solid middle is still solid
+    uni = (sd < 30) & (m.min(axis=2) < 215)
+    for cp in (ar._components(uni) or ([], []))[0]:
+        w, h = cp["c1"] - cp["c0"] + 3, cp["y1"] - cp["y0"] + 3
+        if 4 <= w <= 16 and 4 <= h <= 16 and abs(w - h) <= 3:
+            cands.append((cp["c0"] - 1, cp["y0"] - 1, w, h))
+    out = []
+    # the larger of two that overlap: the blurred rim of one swatch is a
+    # second, paler "swatch" beside it, and read from there the entry's text
+    # began with a sliver of the real one, read as a stray letter (00052 p113)
+    cands.sort(key=lambda c: -c[2] * c[3])
+    for x, y, w, h in cands:
+        if y < 0:
+            continue
+        rows = slice(y, y + h)
+        # white to its left, the entry's text within a few pixels on its right.
+        # Ten pixels of white: a column starts clear of the one before it,
+        # where a solid bit of a word ("(L/m3)" on 00052 p113) has only a
+        # space before it, and read as a column cut the word short.
+        if x < 12 or (lo[rows, x - 11:x - 1] < 200).mean() > 0.05:
+            continue
+        if not (lo[rows, x + w + 1:x + w + 14] < 150).any():
+            continue
+        if any(x < o["x"] + o["w"] + 1 and o["x"] < x + w + 1
+               and y + top < o["y"] + o["h"] + 1 and o["y"] < y + top + h + 1 for o in out):
+            continue
+        core = a[y + 1:y + h - 1, x + 1:x + w - 1].reshape(-1, 3)
+        if not len(core):
+            continue
+        cc = core.max(axis=1) - core.min(axis=1)
+        rgb = np.median(core[cc >= np.percentile(cc, 70)], axis=0)
+        if rgb.mean() > 215:
+            continue                    # a pale rim, not a pen's colour
+        out.append({"x": int(x), "y": int(y + top), "w": int(w), "h": int(h),
+                    "rgb": tuple(float(v) for v in rgb)})
+    return out
+
+
+# letters the OCR reads as digits in an axis title or key header
+_AXIS_LETTER_FIX = {"8": "B", "0": "D", "4": "A", "6": "G"}
+
+
+def _axis_letter(text):
+    """An axis title or key header -> (letter, quantity, rest).
+
+    "C - Chem Conc (kg/m3)/(L/m3)" -> ("C", "conc", ...), "D - Clean Rate
+    (m3/min)" -> ("D", "rate", ...), and a header printed without a letter
+    (00200 p153's "Clean Rate (m3/min)") -> (None, "rate", ...). The OCR
+    reads the letter doubled ("Cc - "), with a full stop ("A.- "), or an A
+    as a 4 ("4. ~ Clean Rate")."""
+    text = (text or "").strip()
+    m = re.match(r"\W{0,2}([A-Za-z0-9])([a-z]?)[.,]?\s*[-–—~=]+\s*(.*)$", text)
+    if m is None:
+        # a speck read before the letter: 00161 p253's "6B-Chem Conc"
+        m = re.match(r"\W{0,2}[0-9|!(\[{]([A-H])()[.,]?\s*[-–—~=]+\s*(.*)$", text)
+    letter, rest = None, text
+    if m and (m.group(1).isupper() or m.group(1) in _AXIS_LETTER_FIX) \
+            and m.group(2) in ("", m.group(1).lower()):
+        letter = _AXIS_LETTER_FIX.get(m.group(1), m.group(1))
+        rest = m.group(3)
+        if not "A" <= letter <= "H":
+            letter = None
+    low = rest.lower()
+    qty = ("pressure" if "press" in low
+           else "rate" if re.search(r"\br[a-z]?te\b|clean", low)
+           else "conc" if re.search(r"con[ce]|chem", low) else None)
+    return letter, qty, rest
+
+
+def _legend_line(lo, r0, r1, c0, c1, scale=6):
+    """OCR of one line of a key, from the darkest channel `lo`: stretched,
+    its greys darkened, padded and upscaled six times. These keys print at 7
+    or 8 px a letter, and read as _legend_below reads its lines (four times,
+    no darkening) three of 00703 p223's seven names came back with a letter
+    or digit wrong (a 1 as 4, a B as 8, an s as 5) that this reads whole."""
+    from PIL import Image
+    crop = lo[max(0, r0):r1, max(0, c0):max(0, c1)].astype(float)
+    if crop.size == 0:
+        return ""
+    mn = crop.min()
+    if mn < 250:
+        crop = np.clip((crop - mn) * 255.0 / (255.0 - mn), 0, 255)
+    crop = 255.0 * (crop / 255.0) ** 2
+    pil = Image.fromarray(np.pad(crop, 6, constant_values=255).astype(np.uint8))
+    pil = pil.resize((pil.width * scale, pil.height * scale), Image.LANCZOS)
+    try:
+        return ar.ocr_line(np.array(pil), psm=7)
+    except Exception:
+        return ""
+
+
+def _lettered_entry_name(text):
+    """A key entry -> (name, unit): the name as printed, its unit from the
+    brackets after it. "COMBINED CLEAN RATE (m3/min)" is the clean rate's
+    usual name, as the colour table has always called it."""
+    text = re.sub(r"^[^A-Za-z0-9]+", "", (text or "").strip())
+    m = re.search(r"[({\[]([^)}\]]*)[)}\]]?\W*$", text)
+    if m is None:
+        # the opening bracket lost: "XQ-7 kg/m")" (01135 p145)
+        m = re.search(r"\s((?:kg|[Ll1I|]|m)\S{0,2}/\S{1,5})\W*$", text)
+    unit = ar._legend_unit(m.group(1)) if m else ""
+    if m and re.match(r"\s*L.{0,2}min", m.group(1), re.IGNORECASE):
+        unit = "L/min"              # a unit the legend reader does not know
+    name = text[:m.start()] if m else text
+    # the design loading after an "@" changes from stage to stage, and a
+    # name that carried it would be a new pen each time (as _chem_legend_name)
+    name = re.sub(r"\s*@\s*[\d.,]*", " ", name)
+    name = re.sub(r"[^A-Za-z0-9 .\-#/+]", " ", name)
+    # "Conc" as the OCR misreads it at this size, after the name it follows:
+    # Cone, Canc, Cont, Gonc, CONG
+    words = name.split()
+    name = " ".join([words[0]] + [(("CONC" if w.isupper() else "Conc")
+                                   if re.fullmatch(r"[CG][oa]n[cegt]", w.rstrip("."), re.IGNORECASE)
+                                   else w) for w in words[1:]] if words else []).strip(" .-")
+    # ...and the clean rate's name ("COMBINED GLEAN RATE")
+    if re.search(r"[cg]\s*l\s*e?\s*a\s*n\s*rate", name, re.IGNORECASE):
+        name = ar.match_legend_name(name) or name
+    return name, unit
+
+
+def _lettered_legend(img, box):
+    """The lettered key under a chemical chart -> [{"letter", "qty",
+    "header", "entries": [{"rgb", "name", "unit"}]}] in the order printed,
+    or [] where the key is not one.
+
+    Entries are read column by column, top to bottom, each under the last
+    header above it: a group that does not fit its column runs on at the top
+    of the next (00703 p223's B group, its last two pens heading the second
+    column under no header of their own). A column is its swatches' x; its
+    lines are the bands of ink there that start at that x with nothing to
+    their left (the footer's date line runs across), from a header over its
+    first swatch to its last swatch. Taken whole or not at all: every entry
+    under a header, one header at least naming a chemical concentration, none
+    a pressure, every header lettered but a clean rate's, every name read,
+    two entries or more."""
+    x0, y0, x1, y1 = box
+    a = np.asarray(img)
+    H, W = a.shape[:2]
+    sw = _lettered_swatches(img, box)
+    if len(sw) < 2:
+        return []
+    lo = a.min(axis=2).astype(int)
+    cols = []
+    for s in sorted(sw, key=lambda s: s["x"]):
+        if cols and s["x"] - cols[-1][-1]["x"] <= 4:
+            cols[-1].append(s)
+        else:
+            cols.append([s])
+    gaps = []
+    for c in cols:
+        ys = sorted(s["y"] for s in c)
+        gaps += [q - p for p, q in zip(ys, ys[1:]) if q - p > 2]
+    pitch = (float(np.median([g for g in gaps if g <= 1.35 * min(gaps)])) if gaps
+             else 2.3 * float(np.median([s["h"] for s in sw])))
+    top = min(H, y1 + 6)
+    items = []
+    for k, c in enumerate(cols):
+        c = sorted(c, key=lambda s: s["y"])
+        cx = int(np.median([s["x"] for s in c]))
+        xa = max(0, cx - 3)
+        xb = cols[k + 1][0]["x"] - 5 if k + 1 < len(cols) else W
+        ink = lo[top:H, xa:xb] < 170
+        bands, st = [], None
+        for i, v in enumerate(list(ink.any(axis=1)) + [False]):
+            if v and st is None:
+                st = i
+            elif not v and st is not None:
+                if bands and st - bands[-1][1] <= 1:
+                    bands[-1] = (bands[-1][0], i)
+                else:
+                    bands.append((st, i))
+                st = None
+        yf = c[0]["y"] - top
+        yl = c[-1]["y"] + c[-1]["h"] - top
+        got, above = [], None
+        for b0, b1 in bands:
+            mid = (b0 + b1) / 2.0
+            hit = [s for s in c if b0 - 2 <= s["y"] + s["h"] / 2.0 - top <= b1 + 2]
+            if hit:
+                got.append((b0, b1, hit[0]))
+            elif yf <= mid <= yl:
+                got.append((b0, b1, None))
+            elif yf - 1.7 * pitch <= mid < yf - 0.3 * pitch:
+                xs = np.flatnonzero(ink[b0:b1].any(axis=0))
+                left = lo[top + b0:top + b1, max(0, cx - 14):max(0, cx - 4)]
+                if len(xs) and xs[0] <= 8 and not (left < 170).any():
+                    above = (b0, b1, None)
+        if above:
+            got.insert(0, above)
+        for b0, b1, s in got:
+            r0, r1 = top + b0 - 1, top + b1 + 1
+            c0 = xa
+            if s is not None:
+                # the text starts past the swatch's blurred edge, at the
+                # palest column between the two: read from there, a sliver
+                # of the swatch reads as an "I" before the name, and a column
+                # further on cuts the first letter (an "S" read as "3")
+                gap = range(s["x"] + s["w"] - 1, s["x"] + s["w"] + 4)
+                c0 = max(gap, key=lambda x: (int(lo[s["y"]:s["y"] + s["h"], x].min()), -x))
+            line = lo[max(0, r0):r1, c0:xb] < 170
+            xs = np.flatnonzero(line.any(axis=0))
+            if not len(xs):
+                continue
+            xs = np.split(xs, np.flatnonzero(np.diff(xs) > 25) + 1)[0]
+            start = c0 if s is not None else c0 + xs[0] - 3
+            text = _legend_line(lo, r0, r1, start, c0 + xs[-1] + 4)
+            items.append((s, text))
+    groups = []
+    for s, text in items:
+        if s is None:
+            letter, qty, _rest = _axis_letter(text)
+            groups.append({"letter": letter, "qty": qty, "header": text,
+                           "entries": []})
+            continue
+        if not groups:
+            return []
+        name, unit = _lettered_entry_name(text)
+        hdr = groups[-1]["header"]
+        if not unit and len(re.findall(r"[({\[]", hdr)) == 1 \
+                and not re.search(r"kg", hdr, re.IGNORECASE):
+            # the header's, where it prints one unit only ("B - Chem Conc
+            # (L/m3)"), never "C - Chem Conc (kg/m3)/(L/m3)" however it read
+            m = re.search(r"[({\[]([^)}\]]*)", hdr)
+            unit = ar._legend_unit(m.group(1)) if m else ""
+            unit = unit if unit in ("L/m3", "m3/min") else ""
+        groups[-1]["entries"].append({"rgb": s["rgb"], "name": name,
+                                      "unit": unit, "text": text})
+    groups = [g for g in groups if g["entries"]]
+    if (sum(len(g["entries"]) for g in groups) < 2
+            or any(g["qty"] == "pressure" for g in groups)
+            or not any(g["qty"] == "conc" and re.search(r"chem", g["header"], re.IGNORECASE)
+                       for g in groups)):
+        return []
+    # A header is lettered; only the clean rate's may not be (00200 p153).
+    # The 2017 books (00196-00201) letter none of theirs and order their key
+    # by other rules; _legend_below_channels reads those. A line between
+    # entries that is neither is an entry whose swatch was not found.
+    if any(not g["letter"] and g["qty"] != "rate" for g in groups):
+        return []
+    # ...and every name read, or the key is not taken
+    if any(len(re.findall(r"[A-Za-z]", e["name"])) < 2
+           or len(re.findall(r"[A-Za-z0-9]", e["name"])) < 3
+           or re.fullmatch(r"[A-Za-z]{1,3}\s*/\s*\S{1,4}", e["name"])   # a unit alone
+           for g in groups for e in g["entries"]):
+        return []
+    letters = [g["letter"] for g in groups if g["letter"]]
+    if len(set(letters)) < len(letters):
+        return []
+    return groups
+
+
+def _chem_axis_rules(lo, box):
+    """The x of each outer axis's own rule -> ([left...], [right...]).
+
+    An axis beyond the innermost one on its side is drawn on a thin grey rule
+    of its own, ticked, its labels outside it; the innermost one is the
+    frame. A rule is a column inked down nearly the whole plot height with
+    paper two pixels either side."""
+    x0, y0, x1, y1 = box
+    body = lo[y0 + 3:y1 - 2]
+    if body.size == 0:
+        return [], []
+    frac = (body < 246).mean(axis=0)
+    W = lo.shape[1]
+
+    def find(xa, xb):
+        xs = [x for x in range(max(2, xa), min(W - 2, xb))
+              if frac[x] >= 0.85 and frac[x - 2] < 0.5 and frac[x + 2] < 0.5]
+        out = []
+        for x in xs:
+            if out and x - out[-1][-1] <= 1:
+                out[-1].append(x)
+            else:
+                out.append([x])
+        return [int(round(np.mean(g))) for g in out]
+    return find(2, x0 - 4), find(x1 + 4, W - 2)
+
+
+def _chem_ladder(img, ry0, ry1, xa, xb, y0, y1, clean=False):
+    """One ladder's tick labels between xa and xb -> [(value, y, True)],
+    read as _extract_new_chart reads a column: upscaled three times, both
+    page modes pooled; `clean` padded with white and binarised first."""
+    from PIL import Image
+    strip = np.asarray(img)[ry0:ry1, max(0, xa):max(0, xb)]
+    if strip.size == 0:
+        return []
+    if clean:
+        strip = np.pad(strip, ((0, 0), (10, 10), (0, 0)), constant_values=255)
+    pil = Image.fromarray(strip.astype(np.uint8))
+    pil = pil.resize((pil.width * 3, pil.height * 3), Image.LANCZOS)
+    arr = np.array(pil).astype(int)
+    if clean:
+        arr = np.repeat(np.where(arr.min(axis=2) < 160, 0, 255)[..., None], 3, axis=2)
+    got = []
+    for psm in (6, 11):
+        try:
+            words = ar.ocr_words(arr, psm=psm, whitelist="0123456789.-")
+        except Exception:
+            continue
+        for text, _cx, cy in words:
+            t = text.replace(",", "").strip("-.")
+            if re.fullmatch(r"\d+(\.\d+)?", t):
+                y = int(cy / 3) + ry0
+                if y0 - 25 <= y <= y1 + 25:
+                    got.append((float(t), y, True))
+    return got
+
+
+def _chem_axis_title(img, ry0, ry1, xa, xb, ccw):
+    """An axis's rotated title, read as one line."""
+    from PIL import Image
+    lo = np.asarray(img)[ry0:ry1, max(0, xa):max(0, xb)].min(axis=2).astype(float)
+    if lo.size == 0:
+        return ""
+    mn = lo.min()
+    if mn < 250:
+        lo = np.clip((lo - mn) * 255.0 / (255.0 - mn), 0, 255)
+    pil = Image.fromarray(np.pad(lo, 6, constant_values=255).astype(np.uint8))
+    pil = pil.rotate(90 if ccw else -90, expand=True)
+    pil = pil.resize((pil.width * 3, pil.height * 3), Image.LANCZOS)
+    try:
+        return ar.ocr_line(np.array(pil), psm=7)
+    except Exception:
+        return ""
+
+
+def _lettered_axes(img, box):
+    """Every value axis of a lettered chemical chart -> [{"side", "x", "cal",
+    "letter", "qty"}] by x: the left ones outermost first, then the right
+    ones innermost first, the order the key prints their groups in.
+
+    Each axis is the strip between its rule (or the frame) and the next rule
+    out. In it the labels hug the rule and the rotated title sits on the far
+    side, past a gap; the labels alone are read for the ladder (the existing
+    reader cuts its columns at the titles, and at the 880-wide render 01135
+    p145's left titles did not read, so its three left ladders were one), the
+    title alone for the letter."""
+    x0, y0, x1, y1 = box
+    a = np.asarray(img)
+    H, W = a.shape[:2]
+    lo = a.min(axis=2).astype(int)
+    left, right = _chem_axis_rules(lo, box)
+    ry0, ry1 = max(0, y0 - 12), min(H, y1 + 12)
+    regions = []
+    b = [0] + left + [x0]
+    for k in range(len(b) - 1):
+        regions.append(("L", b[k] + 2, b[k + 1] - 1))
+    b = [x1] + right + [W]
+    for k in range(len(b) - 1):
+        regions.append(("R", b[k] + 2, b[k + 1] - 2))
+    out = []
+    for side, xa, xb in regions:
+        if xb - xa < 8:
+            continue
+        dark = lo[ry0:ry1, xa:xb] < 160
+        xs = np.flatnonzero(dark.any(axis=0))
+        if not len(xs):
+            continue
+        parts = [(int(g[0]) + xa, int(g[-1]) + xa)
+                 for g in np.split(xs, np.flatnonzero(np.diff(xs) > 5) + 1)]
+        title = (parts[0] if side == "L" else parts[-1]) if len(parts) > 1 else None
+        if side == "L":
+            la, lb = ((title[1] + 3) if title else xa), xb
+        else:
+            la, lb = xa, ((title[0] - 3) if title else xb)
+        pts = _chem_ladder(img, ry0, ry1, la, lb, y0, y1)
+        cal = _fit(pts) if pts else None
+        if not (cal and _distinct_inliers(pts, cal) >= 3):
+            pts = pts + _chem_ladder(img, ry0, ry1, la, lb, y0, y1, clean=True)
+            cal = _fit(pts) if pts else None
+            if cal and _distinct_inliers(pts, cal) < 3:
+                cal = None
+        text = (_chem_axis_title(img, ry0, ry1, title[0] - 2, title[1] + 3, side == "R")
+                if title else "")
+        letter, qty, _rest = _axis_letter(text)
+        rows = []
+        if cal:
+            tol = max(abs(cal[1]) * 20, 1e-9)
+            rows = sorted({int(round(y)) for v, y, _s in pts if abs(cal[0] + cal[1] * y - v) < tol})
+        out.append({"side": side, "x": la, "cal": cal, "letter": letter,
+                    "qty": qty, "title": text, "rows": rows})
+    return sorted(out, key=lambda d: d["x"])
+
+
+def _axes_for_groups(groups, axes):
+    """Which axis each key group is drawn on -> [axis index], or None.
+
+    By letter where every group's and every axis's letter read. Otherwise by
+    position, where there are as many groups as axes: the key prints its
+    groups in the axes' order across the page (00703 p223: C, B, A on the
+    left, D on the right; 01308 p120: A on the left, C and B on the right),
+    so long as no letter or quantity that did read says otherwise."""
+    gl = [g["letter"] for g in groups]
+    al = [x["letter"] for x in axes]
+    if all(gl) and all(al) and set(gl) <= set(al) and len(set(al)) == len(al):
+        which = [al.index(l) for l in gl]
+    elif len(groups) == len(axes):
+        which = list(range(len(groups)))
+        if any(g and x and g != x for g, x in zip(gl, al)):
+            return None
+    else:
+        return None
+    for g, i in zip(groups, which):
+        q = axes[i]["qty"]
+        if g["qty"] and q and g["qty"] != q:
+            return None
+    return which
+
+
+# swatches nearer than this (RGB) are one colour as far as the page is
+# concerned: 00703 p223's two light greens are 35 apart in the key, and one
+# line on the plot; the closest pair the plot does separate (01308 p120's two
+# greens) is 50 apart
+SAME_PEN = 45.0
+# a swatch whose channels spread less than this is a grey pen's; 00703 p223's
+# brown pen spreads 28 in the key and draws a brown-grey line
+GREY_PEN = 20.0
+
+
+def _same_pen(r1, r2):
+    """Can two swatch colours not be told apart on the page?"""
+    r1, r2 = np.asarray(r1, float), np.asarray(r2, float)
+    g1, g2 = np.ptp(r1) < GREY_PEN, np.ptp(r2) < GREY_PEN
+    if g1 and g2:
+        return abs(r1.mean() - r2.mean()) < SAME_PEN
+    if g1 != g2:
+        return False
+    return float(np.linalg.norm(r1 - r2)) < SAME_PEN
+
+
+def _seg_dist(px, c, dull=0.0):
+    """How far each pixel (N, 3) is from pen colour `c` as a page draws it
+    -> (d, t): faded toward white (t of the way, a thin line's antialiased
+    edge), and with `dull` > 0 dulled toward the grey of its own luma (up to
+    that share of the way: the JPEG keeps a thin line's luma and smears its
+    colour). Nearest such colour, by a least-squares fit of the two,
+    clamped. Not dulled by default: allowed on every pen, it brings their
+    colours together and the brown pen of 00703 p223 went to its red
+    neighbours."""
+    c = np.asarray(c, np.float32)
+    px = np.asarray(px, np.float32)
+    u1 = 255.0 - c
+    u2 = np.float32(0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) - c
+    q = px - c
+    # elementwise, not "@": Accelerate's float32 matmul warns of divisions
+    # by zero that are not there
+    a11, a12, a22 = float((u1 * u1).sum()), float((u1 * u2).sum()), float((u2 * u2).sum())
+    det = a11 * a22 - a12 * a12
+    b1, b2 = (q * u1).sum(axis=1), (q * u2).sum(axis=1)
+    if dull > 0 and det > 1e-6:
+        t = (a22 * b1 - a12 * b2) / det
+        k = (a11 * b2 - a12 * b1) / det
+    else:
+        t = b1 / (a11 or 1.0)
+        k = np.zeros_like(t)
+    t = np.clip(t, 0.0, 1.0)
+    k = np.clip(k, 0.0, dull)
+    near = c + t[:, None] * u1 + k[:, None] * u2
+    return np.sqrt(((near - px) ** 2).sum(axis=1)), t
+
+
+def _hue_deg(px):
+    """Hue in degrees of each RGB row of `px`."""
+    px = np.asarray(px, np.float32)
+    r, g, b = px[:, 0], px[:, 1], px[:, 2]
+    mx, mn = px.max(axis=1), px.min(axis=1)
+    d = np.where(mx - mn > 0, mx - mn, 1.0)
+    return np.where(mx == r, (60.0 * (g - b) / d) % 360.0,
+                    np.where(mx == g, 60.0 * (b - r) / d + 120.0,
+                             60.0 * (r - g) / d + 240.0))
+
+
+def _lettered_pen_masks(img, box, rgbs, near=40.0, pale=0.7, slab=6, grid_rows=()):
+    """Each key colour's ink in the plot -> ([mask or None], [(i, j), ...]),
+    masks plot-cropped, and the pairs of coloured pens whose ink the page
+    does not tell apart.
+
+    A pen's ink is its swatch colour faded toward the white page: a thin line
+    is antialiased, and the JPEG's colour subsampling pales it further (00703
+    p223's brown pen, (106,84,78) in the key, draws (176,161,160)). So ink is
+    a pixel within `near` of some coloured pen's line to white, no more than
+    `pale` of the way along it and nearer it than plain grey (the frame, the
+    grid, their blurred edges).
+
+    Which pen a stretch of ink is, is asked of the stretch, not the pixel:
+    the ink is cut into pieces `slab` columns wide and each piece goes whole
+    to the pen nearest its most saturated pixels. The JPEG blurs a line's
+    colour into its edge, and pixel by pixel the edge of 01308 p120's light
+    green line, (111,196,50) under a (125,231,48) core, was its darker
+    neighbour's; the darker pen's trace then followed the lighter line.
+
+    A grey pen takes the grey pixels (no tint at all) no coloured pen
+    claims, near its own shade and clear of the black grid and frame, and of
+    the grid's rows
+    where it is ruled in grey (01135 p145): `grid_rows`, the image rows of
+    the axes' tick labels, which the grid's lines run through. A black pen is
+    the grid's colour and is not read (None)."""
+    x0, y0, x1, y1 = box
+    plot = np.asarray(img)[y0:y1, x0:x1].astype(np.float32)
+    h, w = plot.shape[:2]
+    mean = plot.mean(axis=2)
+    chroma = plot.max(axis=2) - plot.min(axis=2)
+    cen = np.asarray(rgbs, np.float32).reshape(-1, 3)
+    n = len(cen)
+    grey = np.ptp(cen, axis=1) < GREY_PEN
+    col = [i for i in range(n) if not grey[i]]
+    same = [[_same_pen(cen[i], cen[j]) for j in range(n)] for i in range(n)]
+    label = np.full((h, w), -1, int)
+    pieces = []                      # (pixels, (pen, runner-up) if unsettled, pen)
+    # A flat stretch of a thin line loses most of its colour to the JPEG:
+    # 00200 p153's brown (145,81,44) runs flat at (175,162,150), which no
+    # fade of it reaches and a grey pen would have taken. Such ink, tinted
+    # enough to have a hue, is the one pen whose hue it is, where no other
+    # pen's hue is near (two greens are told apart by shade, not hue).
+    hues = {i: _hue_deg(cen[i][None, :])[0] for i in col if np.ptp(cen[i]) >= 30}
+
+    def apart(a, b):
+        return abs((a - b + 180.0) % 360.0 - 180.0)
+    # ...but not a pen another pen's hue lies within 30 degrees of: a key's
+    # swatch can be duller than its line, and on 00161 p244 the brown pen's
+    # line (hue 25) was nearer the tan pen's swatch (28) than its own (6)
+    lone = {i for i in hues
+            if all(apart(hues[i], hues[j]) >= 30.0 for j in hues if j != i and not same[i][j])}
+
+    def by_hue(pix_hue):
+        best = np.full(len(pix_hue), -1, int)
+        if not hues:
+            return best
+        ks = list(hues)
+        dh = np.stack([np.abs((pix_hue - hues[i] + 180.0) % 360.0 - 180.0) for i in ks])
+        order = np.argsort(dh, axis=0)
+        d1 = np.take_along_axis(dh, order[:1], axis=0)[0]
+        d2 = (np.take_along_axis(dh, order[1:2], axis=0)[0] if len(ks) > 1
+              else np.full(len(pix_hue), 360.0))
+        win = np.asarray(ks)[order[0]]
+        sure = (d1 <= 18.0) & (d2 > d1 + 15.0) & np.isin(win, list(lone))
+        best[sure] = win[sure]
+        return best
+    if col:
+        cand = mean < 245
+        px = plot[cand]
+        d_grey = np.sqrt(((px - px.mean(axis=1, keepdims=True)) ** 2).sum(axis=1))
+        ok = np.zeros(len(px), bool)
+        for i in col:
+            d, t = _seg_dist(px, cen[i])
+            ok |= (d < near) & (t <= pale) & (d < d_grey)
+        ink = np.zeros((h, w), bool)
+        ink[cand] = ok
+        for s0 in range(0, w, slab):
+            found = ar._components(ink[:, s0:s0 + slab])
+            if not found:
+                continue
+            comps, runs = found
+            for cp in comps:
+                cells = [runs[r] for r in cp["runs"]]
+                ys = np.concatenate([np.arange(r0, r1 + 1) for _c, r0, r1 in cells])
+                xs = np.concatenate([np.full(r1 - r0 + 1, s0 + c) for c, r0, r1 in cells])
+                pix = plot[ys, xs]
+                sat = np.ptp(pix, axis=1)
+                core = np.median(pix[sat >= np.percentile(sat, 75)], axis=0)
+                d = np.array([float(_seg_dist(core[None, :], cen[i])[0][0]) for i in col])
+                order = np.argsort(d)
+                k1 = int(order[0])
+                # the runner-up among pens of another colour: pens of one
+                # colour (SAME_PEN) are one pen here, and read as one later
+                rest = [int(k) for k in order[1:] if not same[col[k1]][col[int(k)]]]
+                k2 = rest[0] if rest else None
+                # a stretch nearly as near a second pen is not guessed at:
+                # its hue settles it, or nothing does (00200 p153's dulled
+                # clean rate sat as near a pale green pen as its own cyan)
+                gap = (d[k2] - d[k1]) if k2 is not None else np.inf
+                sep = (max(6.0, 0.12 * float(np.linalg.norm(cen[col[k1]] - cen[col[k2]])))
+                       if k2 is not None else 0.0)
+                pen = -1
+                # ...nor is one whose own hue is plainly another pen's: the
+                # dulled clean rate of 00200 p153 at 09:50, (164,222,200),
+                # sits nearer the pale green pen's fade (hue 123) than its
+                # own, but its hue is the cyan's (160 against 171)
+                ch_hue = _hue_deg(core[None, :])[0] if np.ptp(core) >= 20 else None
+                off_hue = (ch_hue is not None and col[k1] in hues
+                           and abs((ch_hue - hues[col[k1]] + 180.0) % 360.0 - 180.0) > 30.0)
+                if d[k1] < near and gap >= sep and not off_hue:
+                    pen = col[k1]
+                elif np.ptp(core) >= 15:
+                    pen = int(by_hue(_hue_deg(core[None, :]))[0])
+                if pen < 0:
+                    if d[k1] < near and k2 is not None:
+                        pieces.append((len(ys), (col[k1], col[k2]), -1))
+                    continue
+                label[ys, xs] = pen
+                pieces.append((len(ys), None, pen))
+        # ...and the tinted ink no fade of any pen reached, pixel by pixel,
+        # clear of other pens' ink (where two cross, the blend has any hue)
+        tint = (label < 0) & (mean < 240) & (chroma >= 15)
+        if tint.any() and hues:
+            pen = np.full((h, w), -1, int)
+            pen[tint] = by_hue(_hue_deg(plot[tint]))
+            for i in hues:
+                theirs = _grow((label >= 0) & (label != i), 1)
+                label[(pen == i) & ~theirs] = i
+    # pairs of coloured pens the page does not separate: much of the ink
+    # either took sat as near the other, and its hue did not settle it
+    merge = []
+    for a_ in range(len(col)):
+        for b_ in range(a_ + 1, len(col)):
+            i, j = col[a_], col[b_]
+            tot = amb = 0.0
+            for m, pair, k in pieces:
+                if k in (i, j):
+                    tot += m
+                elif pair is not None and set(pair) == {i, j}:
+                    tot += m
+                    amb += m
+            if tot >= 200 and amb / tot > 0.35:
+                merge.append((i, j))
+    dark = _grow(mean < 90, 2)
+    # a coloured line's pale edge is grey too, and a grey pen reading it went
+    # back and forth between that line and the floor (00161 p244): three
+    # pixels clear of any coloured pen's ink
+    near_hue = _grow(label >= 0, 3)
+    # the grid: black on most renders, but 01135 p145 rules it in a grey
+    # (155,155,155) a grey pen's shade fades through. Its rows are the
+    # ladders' (a flat grey pen covers a row as widely as a gridline does);
+    # its columns are the ones grey down most of their height.
+    flat = (mean < 235) & (chroma < 25)
+    grid = np.zeros((h, w), bool)
+    for r in grid_rows:
+        grid[max(0, r - y0 - 2):max(0, r - y0 + 3), :] = True
+    grid[:, flat.mean(axis=0) >= 0.5] = True
+    grid = _grow(grid, 1)
+    for i in np.flatnonzero(grey):
+        lvl = float(cen[i].mean())
+        if lvl < 90:
+            continue
+        m = ((label < 0) & (chroma < 12) & (mean >= lvl - 25) & (mean <= lvl + 60)
+             & ~dark & ~near_hue & ~grid)
+        # two grey pens share their shades: the nearer shade takes a pixel
+        for j in np.flatnonzero(grey):
+            if j != i and float(cen[j].mean()) >= 90:
+                m &= np.abs(mean - lvl) <= np.abs(mean - float(cen[j].mean()))
+        label[m] = i
+    # The floor is where every pen at zero is drawn, over the frame's own
+    # rule, and the blend reads as a dark brown or red that is any such pen's
+    # colour: 01135 p145's brown pen's line at 0.1 lost to a "brown" floor
+    # that was the red pen at zero over the frame. A pen's floor ink is taken
+    # only away from its own line, where it can be nothing else, or where its
+    # line comes down onto it.
+    fb = max(3, int(round(h * 0.005)))
+    reach = max(8, int(round(w * 0.02)))
+    out = []
+    for i in range(n):
+        if grey[i] and float(cen[i].mean()) < 90:
+            out.append(None)
+            continue
+        m = label == i
+        above = m[:h - fb].any(axis=0)
+        if above.any():
+            near_line = np.convolve(above.astype(float), np.ones(2 * reach + 1), mode="same") > 0
+            # ...except where the line itself comes down to it: the foot of
+            # a fall to zero is the pen's (cut, its fall ended in mid-air and
+            # the gap after it was bridged as a slope)
+            landing = np.convolve(m[h - fb - 4:h - fb].any(axis=0).astype(float),
+                                  np.ones(3), mode="same") > 0
+            m[h - fb:, near_line & ~landing] = False
+        out.append(m)
+    return out, merge
+
+
+def _drop_borrowed(py, sub, other, look=6, near=3):
+    """Short stretches of a pen's readings that are a piece of another pen's
+    line -> py, NaN on them.
+
+    Where a line's colour drifts toward another pen's, a few columns of it go
+    to that pen: 00161 p244's tan pump pen, on the floor, took three short
+    stretches of the brown pen's line at 0.1, and the bridging drew a
+    zig-zag between them and the floor. Such a stretch is short (up to 4% of
+    the width), flat (its own ink no taller than a few pen widths: a spike
+    is a tall stroke, and 00703 p223's rose beside another pen's), apart from
+    the pen's own readings either side, and the other line runs on at its
+    height on both sides of it (within `look` columns, `near` rows) while it
+    is missing there."""
+    py = np.array(py, float)
+    h, w = sub.shape
+    fin = np.flatnonzero(np.isfinite(py))
+    if len(fin) < 2:
+        return py
+    pieces = np.split(fin, np.flatnonzero(np.diff(fin) > 3) + 1)
+    runs = [pieces[0]]
+    for pc in pieces[1:]:
+        if abs(np.median(py[pc]) - np.median(py[runs[-1]])) <= 0.05 * h \
+                and pc[0] - runs[-1][-1] <= 3:
+            runs[-1] = np.concatenate([runs[-1], pc])
+        else:
+            runs.append(pc)
+
+    def stroke(c):
+        ys = np.flatnonzero(sub[:, c])
+        if not len(ys):
+            return 0
+        rs = np.split(ys, np.flatnonzero(np.diff(ys) > 2) + 1)
+        r = min(rs, key=lambda r: 0 if r[0] <= py[c] <= r[-1]
+                else min(abs(r[0] - py[c]), abs(r[-1] - py[c])))
+        return int(r[-1] - r[0] + 1)
+    short = max(6, int(0.04 * w))
+    levels = [float(np.median(py[r])) for r in runs]
+    for k, run in enumerate(runs):
+        c0, c1 = int(run[0]), int(run[-1])
+        if c1 - c0 + 1 > short or len(runs) < 2:
+            continue
+        if max(stroke(int(c)) for c in run) > 6:
+            continue
+        # apart from the pen's own line: its nearest readings either side
+        # are at another height
+        sides = [levels[j] for j in (k - 1, k + 1) if 0 <= j < len(runs)]
+        if any(abs(v - levels[k]) <= 0.06 * h for v in sides):
+            continue
+        lvl = int(round(levels[k]))
+        band = slice(max(0, lvl - near), lvl + near + 1)
+        lft = other[band, max(0, c0 - look):c0]
+        rgt = other[band, c1 + 1:c1 + 1 + look]
+        if not lft.size or not rgt.size:
+            continue
+        if lft.any(axis=0).mean() >= 0.5 and rgt.any(axis=0).mean() >= 0.5:
+            py[run] = np.nan
+    return py
+
+
+def _hold_hidden(py, sub, other, miss_max=2):
+    """A pen out of sight between two of its readings, where another pen's
+    ink keeps its row: it is under that pen, at that height. -> (py, the
+    columns filled).
+
+    The pipeline bridges any gap in a STEP curve with a straight line, and on
+    a chemical chart a pen hidden under another for half an hour came out
+    as a slope the page does not draw (00703 p223, 21:56-22:25; Carmine,
+    #728): the light-green pen goes under the dark green at its own height
+    and comes back out at that height. Walked from each side: from the
+    reading before the gap along that row while other ink holds it, and from
+    the reading after along its row. Where the two walks meet, the gap is
+    accounted for: held at the first height, then at the second from where
+    the first stops being inked. Where they do not meet, or both rows stay
+    inked the whole way with different heights (the step could be anywhere),
+    the gap is left for the bridging."""
+    py = np.array(py, float)
+    fin = np.flatnonzero(np.isfinite(py))
+    if len(fin) < 2:
+        return py, 0
+    heights = [len(np.flatnonzero(sub[:, c])) for c in fin[::max(1, len(fin) // 200)]
+               if sub[:, c].any()]
+    tol = max(2.0, float(np.median(heights)) if heights else 2.0)
+    H = sub.shape[0]
+
+    def held(r, c):
+        lo, hi = int(max(0, r - tol)), int(min(H, r + tol + 1))
+        return bool(other[lo:hi, c].any())
+
+    def walk(r, cols):
+        last, miss = None, 0
+        for c in cols:
+            if held(r, c):
+                last, miss = c, 0
+            else:
+                miss += 1
+                if miss > miss_max:
+                    break
+        return last
+
+    filled = 0
+    for a, b in zip(fin[:-1], fin[1:]):
+        if b - a <= 2:
+            continue
+        ra, rb = py[a], py[b]
+        le = walk(ra, range(a + 1, b))           # last column the first row is held
+        rs = walk(rb, range(b - 1, a, -1))       # first column the second row is held
+        if le is None and rs is None:
+            continue
+        le = a if le is None else le
+        rs = b if rs is None else rs
+        if le + 1 < rs:
+            continue                             # a stretch neither row accounts for
+        if abs(ra - rb) <= tol:
+            py[a + 1:b] = ra
+        elif le >= b - 1 and rs <= a + 1:
+            continue                             # both rows inked throughout: no telling where
+        else:
+            cut = le + 1 if le < b - 1 else rs
+            py[a + 1:cut] = ra
+            py[cut:b] = rb
+        filled += b - a - 1
+    return py, filled
+
+
+def _lettered_trace(sub, other, cal, box, ta, tb, t_start, samples, ink,
+                    sample_sec, label, key, rgb):
+    """One pen's (or one mix's) mask read against its axis -> channel, or
+    None where too little of it is on the page. The colour table's own
+    clean-ups for a chemical chart's pen (see _extract_new_chart)."""
+    x0, y0, x1, y1 = box
+    cov = float(sub.any(axis=0).mean())
+    if cov < 0.1:
+        return None
+    py = ar.curve_positions(sub, glyphs=True, edge_blank=True, bracketed=True)
+    py = _drop_fringe_blips(py, sub, other)
+    py = _drop_borrowed(py, sub, other)
+    py = _drop_floating_orphans(py, sub)
+    # Where nothing at all is drawn above the floor, every pen is on it: the
+    # job is down, and each pen lies at zero under the frame's rule and the
+    # others. Read so, not left for the bridging to draw a slope across a
+    # half-hour shutdown from one pen's last height to its next (00053 p182).
+    # Only where the whole plot is quiet, every pen resting within the bottom
+    # twentieth as the pipeline counts resting (STEP_REST_FLOOR; 00053's
+    # clean rate idles at 0.3 m3/min there): a pen merely out of sight while
+    # others run is left unread.
+    h, w = sub.shape
+    rest = max(3, int(round(h * 0.05)))
+    quiet = ~np.isfinite(py) & ~ink[:h - rest].any(axis=0)
+    down = np.zeros(w, bool)
+    if quiet.any():
+        idx = np.flatnonzero(quiet)
+        for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
+            if len(run) >= max(8, int(0.01 * w)):
+                down[run] = True
+    py, held_n = _hold_hidden(np.where(down, np.nan, py), sub, other)
+    py[down] = np.nan                    # on the floor below, not held
+    cx, py = _keep_excursions(sub, py, pressure=False)
+    if down.any():
+        # _keep_excursions keeps only the columns it read: the quiet ones
+        # go back in, on the floor
+        cx = np.concatenate([np.asarray(cx, float), np.flatnonzero(down).astype(float)])
+        py = np.concatenate([np.asarray(py, float), np.full(int(down.sum()), float(h))])
+        order = np.argsort(cx, kind="stable")
+        cx, py = cx[order], py[order]
+    py = py + y0
+    a, b, ntick = cal
+    _vt, _vb, _sn = ar.snap_axis(a + b * y0, a + b * y1)
+    if _sn and abs(y1 - y0) > 1:
+        b = (_vb - _vt) / float(y1 - y0)
+        a = _vt - b * y0
+    vals = a + b * py
+    if np.isfinite(vals).sum() < 50:
+        return None
+    t_cols = (ta + tb * (cx + x0)) - t_start
+    v = ct.resample(samples, t_cols, vals)
+    return {"key": key, "label": label, "unit": "",
+            "color": "#%02x%02x%02x" % tuple(int(round(c)) for c in rgb),
+            "values": v, "ticks": ntick, "coverage": cov,
+            "axis_frame": (float(a + b * y0), float(a + b * y1)),
+            "filled_cols": held_n,
+            "ends": _held_ends(ink, v, a, b, y0, tb, sample_sec),
+            "off_top": ar.off_top(sub, (ta + tb * (np.arange(sub.shape[1]) + x0)) - t_start,
+                                  samples)}
+
+
+def _lettered_chem_chart(img, sample_sec=1.0, box=None, clock=None):
+    """A lettered chemical chart read pen by pen from its own key ->
+    (samples, channels, info), or None where the key or its axes do not read
+    whole — the caller then reads the chart as it always has.
+
+    One channel per pen the page can tell apart, named as the key prints it,
+    in the key's unit, on the axis of the key group it is listed under.
+    Pens drawn in one colour (see SAME_PEN) are one channel labelled as a
+    mix where they share an axis, and none where they do not; a note names
+    them either way. The clean rate is read the same way, on its own axis.
+    `box` is the plot frame and `clock` the fitted clock axis where the
+    caller has them already (a scanned page, see _extract_scanned);
+    otherwise they are found here."""
+    try:
+        return _lettered_chem_chart_(img, sample_sec, box, clock)
+    except Exception:
+        return None
+
+
+def _lettered_chem_chart_(img, sample_sec, box=None, clock=None):
+    img = np.asarray(img).astype(int)
+    if box is None:
+        box = _frame_bbox(img)
+    if box is None:
+        return None
+    groups = _lettered_legend(img, box)
+    if not groups:
+        return None
+    x0, y0, x1, y1 = box
+    tcal = clock if clock is not None else _clock_axis(img, x0, x1, y1)
+    clock_axis = tcal is not None
+    if tcal is None:
+        tcal = ar.time_calibration(img, x0, x1, y1)
+    if tcal is None:
+        return None
+    ta, tb = tcal
+    t_start = ta + tb * x0
+    n = int((ta + tb * x1) - t_start)
+    if not (120 < n < 100000):
+        return None
+    axes = _lettered_axes(img, box)
+    which = _axes_for_groups(groups, axes)
+    if which is None:
+        return None
+    for g, i in zip(groups, which):
+        cal = axes[i]["cal"]
+        if g["qty"] == "rate" and cal and max(abs(cal[0] + cal[1] * y0),
+                                              abs(cal[0] + cal[1] * y1)) >= RATE_AXIS_MAX:
+            axes[i]["cal"] = None       # no clean rate reaches that: a misread
+    pens = [(gi, e) for gi, g in enumerate(groups) for e in g["entries"]]
+    masks, apart = _lettered_pen_masks(img, box, [e["rgb"] for _gi, e in pens],
+                                       grid_rows=sorted({r for x in axes for r in x["rows"]}))
+    # pens the page cannot tell apart, as one
+    parent = list(range(len(pens)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i in range(len(pens)):
+        for j in range(i + 1, len(pens)):
+            if _same_pen(pens[i][1]["rgb"], pens[j][1]["rgb"]):
+                parent[root(j)] = root(i)
+
+    def drawn(r):
+        # how much of the plot's width a set of one-colour pens covers
+        m = None
+        for i in range(len(pens)):
+            if root(i) == r and masks[i] is not None:
+                m = masks[i].copy() if m is None else (m | masks[i])
+        return 0.0 if m is None else float(m.any(axis=0).mean())
+    # ...and pens the plot itself does not separate, where both are drawn
+    for i, j in apart:
+        if root(i) != root(j) and drawn(root(i)) >= 0.1 and drawn(root(j)) >= 0.1:
+            parent[root(j)] = root(i)
+    clusters = {}
+    for i in range(len(pens)):
+        clusters.setdefault(root(i), []).append(i)
+    samples = np.arange(int(n / sample_sec)) * sample_sec
+    ink = _ink(img, y0, y1, x0, x1)
+    for m in masks:
+        if m is not None:
+            ink |= m
+    notes, channels, used = [], [], set()
+
+    def who(i):
+        gi, e = pens[i]
+        lt = groups[gi]["letter"] or axes[which[gi]]["letter"]
+        return f"{e['name'] or '?'} ({lt})" if lt else (e["name"] or "?")
+    for members in sorted(clusters.values()):
+        if all(masks[i] is not None for i in members) and drawn(root(members[0])) < 0.1:
+            continue                    # not drawn: nothing to read or to say
+        if any(masks[i] is None for i in members):
+            notes.append("chemical chart: " + ", ".join(who(i) for i in members)
+                         + " drawn in black, the grid's colour — not read")
+            continue
+        on = sorted({which[pens[i][0]] for i in members})
+        if len(on) > 1:
+            notes.append("chemical chart: " + " and ".join(who(i) for i in members)
+                         + " are drawn in one colour on different axes and cannot be "
+                           "told apart on the page — not read")
+            continue
+        ax = axes[on[0]]
+        if ax["cal"] is None:
+            notes.append("chemical chart: " + ", ".join(who(i) for i in members)
+                         + " — the ladder of the axis it is drawn on did not read; "
+                           "not read")
+            continue
+        # one name however the OCR spaced or cased it: "AB - 1" is "AB-1".
+        # Not "all but the same": "AB-1" and "AB-2" are two pens.
+        names, seen = [], set()
+        for i in members:
+            nm = pens[i][1]["name"]
+            key = re.sub(r"[^a-z0-9]", "", (nm or "").lower())
+            if key and key not in seen:
+                seen.add(key)
+                names.append(nm)
+        if not names:
+            continue
+        label = names[0] if len(names) == 1 else " / ".join(names) + " (mixed)"
+        if label in used:
+            lt = groups[pens[members[0]][0]]["letter"] or ax["letter"]
+            label = f"{label} ({lt})" if lt else None
+            if label is None or label in used:
+                continue
+        units = {pens[i][1]["unit"] for i in members} - {""}
+        hdr = groups[pens[members[0]][0]]
+        unit = units.pop() if len(units) == 1 else ""
+        if not unit and hdr["qty"] == "rate":
+            unit = "m3/min"
+        sub = np.zeros_like(masks[members[0]])
+        for i in members:
+            sub |= masks[i]
+        # every other pen's ink, and any coloured ink no pen took
+        other = ink & ~sub
+        for j, m in enumerate(masks):
+            if j not in members and m is not None:
+                other |= m
+        rgb = np.mean([pens[i][1]["rgb"] for i in members], axis=0)
+        ch = _lettered_trace(sub, other, ax["cal"], box, ta, tb, t_start, samples,
+                             ink, sample_sec, label,
+                             "series-chem-" + re.sub(r"\W+", "-", label.lower()).strip("-"),
+                             rgb)
+        if ch is None:
+            continue
+        ch["unit"] = _legend_unit_for(label, unit) if unit else ""
+        channels.append(ch)
+        used.add(label)
+        if len(members) > 1:
+            what = ("the same name" if len(names) == 1 else "different names")
+            notes.append("chemical chart: " + " and ".join(who(i) for i in members)
+                         + f" ({what}) are drawn in one colour on one axis and cannot "
+                           f"be told apart on the page — read as one curve, \"{label}\"")
+    if not channels:
+        return None
+    info = {"plot": box, "t0_seconds": float(t_start), "duration_s": int(n),
+            "notes": notes}
+    if clock_axis:
+        s0 = int(t_start) % 86400
+        info["clock_start"] = "%02d:%02d:%02d" % (s0 // 3600, s0 // 60 % 60, s0 % 60)
+    return samples, channels, info
+
+
 # These pages caption each plot in their own text layer, directly above it —
 # "Surface Chart" at y56 over the image at y92, "Chemical Chart" at y399 over
 # the image at y410, on every one of 00344's 32 chart pages.
@@ -4376,17 +5671,29 @@ def _extract_new(page, sample_sec=1.0):
             meta["date"] = m.group(1)
     out = []
     done = set()
-    for im in _big_images(page):
-        if im[0] in done:
-            continue
-        done.add(im[0])
-        pix = fitz.Pixmap(doc, im[0])
-        if pix.colorspace is None:
-            continue
-        if pix.alpha or pix.colorspace.n != 3:
-            pix = fitz.Pixmap(fitz.csRGB, pix)
-        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
-            pix.height, pix.width, 3)
+    sources = [("image", im) for im in _big_images(page)]
+    if not sources:
+        sources = [("strips", g) for g in _strip_charts(page)]
+    for kind, im in sources:
+        if kind == "strips":
+            # one chart cut into strips: the page's own rendering of them,
+            # at the strips' resolution (see _strip_charts)
+            r, sc = im
+            pix = page.get_pixmap(matrix=fitz.Matrix(sc, sc), clip=r, alpha=False)
+            img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+                pix.height, pix.width, pix.n)[:, :, :3]
+            im = (None, 0)
+        else:
+            if im[0] in done:
+                continue
+            done.add(im[0])
+            pix = fitz.Pixmap(doc, im[0])
+            if pix.colorspace is None:
+                continue
+            if pix.alpha or pix.colorspace.n != 3:
+                pix = fitz.Pixmap(fitz.csRGB, pix)
+            img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+                pix.height, pix.width, 3)
         if im[1]:
             # A soft mask: what the page shows white is black in the image
             # itself. 00269 p65-p66 (stage 19's two charts) were read as
@@ -4400,17 +5707,22 @@ def _extract_new(page, sample_sec=1.0):
                     img = (img.astype(float) * a + 255.0 * (1.0 - a)).round().astype(np.uint8)
             except Exception:
                 pass
-        try:
-            r = page.get_image_rects(im[0])[0]
-        except Exception:
-            r = None
+        if kind == "image":
+            try:
+                r = page.get_image_rects(im[0])[0]
+            except Exception:
+                r = None
         # The page says which chart this is; ordinal position only says which
         # one got here first, and that is a different question the moment one
         # of them fails. See _caption_tag.
         cap = _caption_tag(page, r) if r is not None else None
         tag = cap or ("t" if not out else "c")
+        # a chemical chart whose lettered key reads is read pen by pen from
+        # it (see _lettered_chem_chart); any other, and the surface chart
+        # always, as before
+        got = _lettered_chem_chart(img, sample_sec) if tag == "c" else None
         try:
-            samples, chans, info = _extract_new_chart(img, sample_sec)
+            samples, chans, info = got or _extract_new_chart(img, sample_sec)
         except ValueError as e:
             # A plot that cannot be read is a plot the report HAS and we do
             # not, so it is worth a line. 00344 loses its surface chart on all
@@ -4504,7 +5816,10 @@ def impossible_axis(c):
     # colours, its curves came out named "Prop Conc (kg/m3)" reading 0.83 —
     # 00322/00337 ship 143 such pages. No proppant axis is that small, so the
     # frame itself says the name cannot belong to it.
-    if (c.get("unit") or "").lower() == "kg/m3" and abs(fr[0] - fr[1]) < 10:
+    # ...a pen a chemical chart's own key lists in kg/m3 is a dry additive
+    # on that small axis, not proppant (see _lettered_chem_chart)
+    if ((c.get("unit") or "").lower() == "kg/m3" and abs(fr[0] - fr[1]) < 10
+            and not str(c.get("key") or "").startswith("series-chem-")):
         return _axis_note(c, fr, "proppant-concentration")
     return None
 
@@ -4707,8 +6022,641 @@ def _extract_flattened(page, img, sample_sec=1.0):
     return meta, _drop_impossible_axes(_fix_decimal_slip([(tag, samples, chans, info)]))
 
 
+# ---------- a STEP page filed as a scan ----------
+#
+# 00427 (#730) files its 38 interval pages as scans: each page is ONE 300 dpi
+# picture of the whole printed sheet — title, Surface Chart, the info table,
+# Chemical Chart — stored on its side under a /Rotate, with the scanner's OCR
+# as the only text. Every chart on it is the 2024 layout's, so the readers
+# above apply, but nothing found them: _extract_new took the whole sheet for
+# one chart image ("no frame" on all 22 pages it recognised), and the other
+# 16 were not recognised at all, their OCR having lost the caption and the
+# "LSD:" line. Three things stood between the scan and the reader:
+#   - the picture as stored lies on its side; the page's /Rotate turns it up,
+#     so it is read as the page displays it (_scan_render);
+#   - the scan is skewed: on 00427 p67 a frame rule drifts 10 px across the
+#     sheet while the rules across it stay level — a shear, a third of a
+#     degree — and a 2-3 px rule that wanders off its column never makes the
+#     unbroken run a frame is found by (_deskew, each direction on its own);
+#   - one picture holds both charts inside the sheet's panel border, which is
+#     itself ruled like a frame (_scan_plot_boxes, _scan_chart_crop).
+# Each chart is then cut out on its own, as the rendered layout files it, and
+# read by the same code, with two things the scan needs of its own: the clock
+# axis fitted on its minutes, the 8-pixel hours being what the scan loses
+# (_scan_clock), and the palest pen checked against the one it follows
+# (_scan_btm_check). The chemical chart is read only where its lettered key
+# reads; its pens are not guessed at by colour (see _extract_scanned).
+
+_SCAN_COVER = 0.85          # share of the page one picture covers on a scan
+_SCAN_MAX_PX = 3600         # the longer side a scan is read at, at most
+
+
+def _scan_image(page):
+    """The page's one picture, when the page is a scan -> (image, rect), or
+    None: a single placed image covering most of the page, at a resolution
+    the reader can use."""
+    try:
+        mb = page.mediabox
+        placed = []
+        for im in page.get_images(full=True):
+            rs = _rects(page, im[0])
+            if rs:
+                placed.append((im, rs[0]))
+    except Exception:
+        return None
+    if len(placed) != 1:
+        return None
+    im, r = placed[0]
+    area = abs(mb)
+    if not area or abs(r & mb) < _SCAN_COVER * area:
+        return None
+    if min(im[2], im[3]) < 1200:
+        return None
+    return im, r
+
+
+_SCAN_TITLE = re.compile(r"Interval\s+\d+")
+_SCAN_DEPTH = re.compile(r"[\d,]+\.\d+\s*m\s*-\s*[\d,]+\.\d+\s*m")
+
+
+def _scan_text_cue(text):
+    """Does a scan's OCR name a STEP chart page? Its "Interval N" title over
+    the interval's depths, or both chart captions."""
+    return bool((_SCAN_TITLE.search(text) and _SCAN_DEPTH.search(text))
+                or ("Surface Chart" in text and "Chemical Chart" in text))
+
+
+def _detect_scanned(page):
+    """A STEP chart page filed as a scan: one picture, the OCR's STEP title,
+    and a ruled plot found in the picture (see _scan_charts)."""
+    if _scan_image(page) is None:
+        return False
+    try:
+        if not _scan_text_cue(_page_text(page)):
+            return False
+        return bool(_scan_charts(page)[2])
+    except Exception:
+        return False
+
+
+def _scan_render(page, im, r):
+    """The scan as the page displays it, at the picture's own resolution
+    (capped at _SCAN_MAX_PX) -> (uint8 array, px per pt)."""
+    sc = max(im[2], im[3]) / max(r.width, r.height, 1.0)
+    pr = page.rect
+    sc = min(sc, _SCAN_MAX_PX / max(pr.width, pr.height, 1.0))
+    pix = page.get_pixmap(matrix=fitz.Matrix(sc, sc), alpha=False)
+    a = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+        pix.height, pix.width, pix.n)[:, :, :3]
+    return a, sc
+
+
+def _best_shear(along, across, lim=3.0):
+    """tan of the shear that lines the points up best across `across`:
+    the one that makes the projection of across - along*t the sharpest."""
+    def score(t):
+        p = np.round(across - along * t).astype(np.int64)
+        p -= p.min()
+        h = np.bincount(p).astype(float)
+        return float((h * h).sum())
+    coarse = np.tan(np.radians(np.arange(-lim, lim + 1e-9, 0.1)))
+    t0 = max(coarse, key=score)
+    fine = np.tan(np.radians(np.degrees(np.arctan(t0))
+                             + np.arange(-0.12, 0.12 + 1e-9, 0.005)))
+    return float(max(fine, key=score))
+
+
+def _deskew(a, dark_sum=400):
+    """A scan straightened -> (array, (tv, th)): tv the slope of its upright
+    rules (x drift per row), th of its level ones (y drift per column), each
+    measured on its own — a scanner can shear one way and not the other
+    (00427 p67: uprights a third of a degree off, level rules true). The
+    picture is then sampled so that output (x, y) takes input (x + tv*y,
+    y + th*x).
+    Under 0.05 degrees (three pixels across a 300 dpi sheet) it is left be."""
+    s = a.astype(np.int32).sum(axis=2)
+    ys, xs = np.nonzero(s < dark_sum)
+    if len(ys) < 1000:
+        return a, (0.0, 0.0)
+    if len(ys) > 200000:
+        k = np.random.default_rng(0).choice(len(ys), 200000, replace=False)
+        ys, xs = ys[k], xs[k]
+    ys = ys.astype(float)
+    xs = xs.astype(float)
+    tv = _best_shear(ys, xs)
+    th = _best_shear(xs, ys)
+    small = math.tan(math.radians(0.05))
+    tv = tv if abs(tv) >= small else 0.0
+    th = th if abs(th) >= small else 0.0
+    if not tv and not th:
+        return a, (0.0, 0.0)
+    from PIL import Image as _Im
+    pil = _Im.fromarray(np.ascontiguousarray(a))
+    out = pil.transform(pil.size, _Im.AFFINE, (1.0, tv, 0.0, th, 1.0, 0.0),
+                        resample=_Im.BICUBIC, fillcolor=(255, 255, 255))
+    return np.asarray(out), (tv, th)
+
+
+def _col_runs(mask, minlen, gap=6):
+    """Every vertical run of `mask` at least `minlen` long, breaks of up to
+    `gap` px bridged -> [(x, start, end)]. A pen crossing a rule, or the
+    scan losing a pixel of it, does not end the rule."""
+    m = np.asarray(mask, dtype=bool)
+    H = m.shape[0]
+    if gap > 0:
+        down = m.copy()
+        up = m.copy()
+        for k in range(1, gap + 1):
+            down[k:] |= m[:-k]
+            up[:-k] |= m[k:]
+        m = m | (down & up)
+    pad = np.zeros((H + 2, m.shape[1]), dtype=np.int8)
+    pad[1:-1] = m
+    d = np.diff(pad, axis=0)
+    sx, sy = np.nonzero(d.T == 1)
+    ex, ey = np.nonzero(d.T == -1)
+    out = []
+    for x, a, b in zip(sx, sy, ey):
+        if b - a >= minlen:
+            out.append((int(x), int(a), int(b)))
+    return out
+
+
+def _scan_plot_boxes(img):
+    """The plot frames on a scanned sheet -> [(x0, y0, x1, y1)] top first.
+
+    A plot's side rules and its upright gridlines all run from its top rule
+    to its floor, so they share one extent; columns grouped on it give the
+    frame's width. The sheet's panel border is ruled like a frame too, and
+    holds the plots: a box with another inside it is the panel. Its top and
+    floor must be ruled across (a dotted gridline row counts: any ink within
+    three rows)."""
+    a = np.asarray(img)
+    H, W = a.shape[:2]
+    s = a.astype(np.int32).sum(axis=2)
+    dark = s < 400
+    groups = []
+    for x, ya, yb in _col_runs(dark, int(H * 0.08)):
+        for g in groups:
+            if abs(g["a"] - ya) <= 8 and abs(g["b"] - yb) <= 8:
+                g["xs"].append(x)
+                g["y0"] = min(g["y0"], ya)
+                g["y1"] = max(g["y1"], yb)
+                break
+        else:
+            groups.append({"a": ya, "b": yb, "y0": ya, "y1": yb, "xs": [x]})
+    rule = s < 500
+    cands = []
+    for g in groups:
+        x0, x1 = min(g["xs"]), max(g["xs"])
+        if x1 - x0 < W * 0.4 or len(set(g["xs"])) < 4:
+            continue
+        y0, y1 = g["y0"], g["y1"] - 1
+
+        def ruled(y):
+            return rule[max(0, y - 3):y + 4, x0:x1 + 1].any(axis=0).mean() >= 0.8
+        if ruled(y0) and ruled(y1):
+            cands.append((x0, y0, x1, y1))
+    inner = [b for b in cands
+             if not any(o != b and o[0] >= b[0] - 2 and o[2] <= b[2] + 2
+                        and o[1] >= b[1] - 2 and o[3] <= b[3] + 2 for o in cands)]
+    out = []
+    for b in sorted(inner, key=lambda b: (b[1], b[0])):
+        if any(_covered(b, o) for o in out):
+            continue
+        out.append(b)
+    return out
+
+
+def _scan_chart_crop(img, box, boxes):
+    """The rows and columns of a scanned sheet that are this chart's ->
+    (x0, y0, x1, y1): out to the panel border at the sides (a column inked
+    well above and below the plot, where an axis rule stops with the plot),
+    up to the first rule across the plot above its top labels, down to the
+    first rule across it below its key and footer, and never into another
+    plot."""
+    a = np.asarray(img)
+    H, W = a.shape[:2]
+    dark = a.astype(np.int32).sum(axis=2) < 450
+    x0, y0, x1, y1 = box
+    h = y1 - y0
+    m = int(0.1 * h)
+    ra, rb = max(0, y0 - m), min(H, y1 + m)
+
+    def border(x):
+        return dark[ra:rb, x].mean() >= 0.95
+    left = 0
+    for x in range(x0 - 6, -1, -1):
+        if border(x):
+            left = x + 4
+            break
+    right = W
+    for x in range(x1 + 6, W):
+        if border(x):
+            right = x - 3
+            break
+    across = dark[:, x0:x1 + 1].mean(axis=1) >= 0.9
+    above = [o[3] for o in boxes if o[3] < y0]
+    below = [o[1] for o in boxes if o[1] > y1]
+    lim_top = max(above) + 2 if above else 0
+    lim_bot = min(below) - 2 if below else H
+    top = None
+    for y in range(y0 - 12, lim_top - 1, -1):
+        if across[y]:
+            top = y + 3
+            break
+    if top is None:
+        top = max(lim_top, y0 - int(0.15 * h))
+    bot = None
+    for y in range(y1 + 12, lim_bot):
+        if across[y]:
+            bot = y - 2
+            break
+    if bot is None:
+        bot = min(lim_bot, y1 + int(0.45 * h))
+    return left, top, right, bot
+
+
+_SCAN_CACHE = {}
+
+
+def _scan_charts(page):
+    """(sheet, (tv, th, px per pt), plot boxes) for a scanned page, worked
+    out once per page: detect asks first, and extract_page reuses it.
+
+    Keyed on the picture itself as well as the page: a document closed and
+    another opened can reuse the first one's id, and a one-page copy of
+    each page (as the page checks make) is always page 0."""
+    found = _scan_image(page)
+    if found is None:
+        return (None, (0.0, 0.0, 1.0), [])
+    try:
+        import hashlib
+        digest = hashlib.md5(page.parent.xref_stream_raw(found[0][0]) or b"").hexdigest()
+    except Exception:
+        digest = None
+    key = (id(page.parent), page.number, found[0][0], digest)
+    got = _SCAN_CACHE.get(key) if digest is not None else None
+    if got is not None:
+        return got
+    raw, sc = _scan_render(page, *found)
+    img, (tv, th) = _deskew(raw)
+    got = (img, (tv, th, sc), _scan_plot_boxes(img))
+    _SCAN_CACHE.clear()                 # one sheet at a time: they are large
+    _SCAN_CACHE[key] = got
+    return got
+
+
+def _scan_geom(page, info, shift, shear):
+    """A chart read from a scan, placed on the page for the Lab: its plot,
+    in the straightened sheet's pixels, back through the straightening to
+    the page as displayed, and from there to the unrotated page the geometry
+    is quoted in (see _page_geom). On a turned page time runs along the
+    unrotated page's y, and the geometry says so."""
+    box = info.get("plot")
+    dur = float(info.get("duration_s") or 0)
+    if not box or dur <= 0:
+        return None
+    dx, dy = shift
+    tv, th, sc = shear
+    x0, y0, x1, y1 = box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy
+    ym, xm = 0.5 * (y0 + y1), 0.5 * (x0 + x1)
+
+    def page_pt(x, y):
+        # straightened (x, y) sits at (x + tv*y, y + th*x) on the scan
+        return fitz.Point((x + tv * y) / sc, (y + th * x) / sc) * page.derotation_matrix
+    A, Z = page_pt(x0, ym), page_pt(x1, ym)
+    T, B = page_pt(xm, y0), page_pt(xm, y1)
+    axis = "x" if abs(Z.x - A.x) >= abs(Z.y - A.y) else "y"
+    ca, cz = (A.x, Z.x) if axis == "x" else (A.y, Z.y)
+    if abs(cz - ca) < 1e-9:
+        return None
+    tb = dur / (cz - ca)
+    # elapsed seconds from sample 0, as _page_geom quotes them
+    ta = -tb * ca
+    v0, v1 = (T.y, B.y) if axis == "x" else (T.x, B.x)
+    return {"axis": axis, "ta": float(ta), "tb": float(tb),
+            "v0": float(v0), "v1": float(v1)}
+
+
+def _scan_band_text(img, box, top):
+    """An OCR of the band over a scanned plot, where its caption, title and
+    interval are printed."""
+    x0, y0, x1, y1 = box
+    band = np.asarray(img)[max(0, top):max(0, y0 - 6), x0:x1]
+    if band.shape[0] < 15:
+        return ""
+    try:
+        return " ".join(w[0] for w in ar.ocr_words(band.astype(int), psm=6,
+                                                     whitelist=""))
+    except Exception:
+        return ""
+
+
+def _scan_strips(strip):
+    """One strip of a scan, in the forms its small print reads best in:
+    as scanned, enlarged twice and three times, and each of those inked
+    solid — a scan's strokes are thin and grey, and a 9 whose bowl the
+    scanner blurred shut reads as 0, 2, 6 or 8 unless thickened. -> [(array,
+    scale)]."""
+    from PIL import Image as _Im
+    strip = np.ascontiguousarray(np.asarray(strip).astype(np.uint8))
+    out = []
+    for k in (1, 2, 3):
+        a = (strip.astype(int) if k == 1 else np.array(
+            _Im.fromarray(strip).resize((strip.shape[1] * k, strip.shape[0] * k),
+                                        _Im.LANCZOS)).astype(int))
+        out.append((a, k))
+        solid = np.where(a.min(axis=2) < 190, 0, 255)
+        out.append((np.repeat(solid[..., None], 3, axis=2), k))
+    return out
+
+
+def _scan_clock(img, box):
+    """The wall clock under a scanned plot -> (seconds at x=0, sec/px), or
+    None where it prints no "HH:MM" ladder (or one this cannot fit).
+
+    _clock_axis reads it once per label and trusts the hours; on a 300 dpi
+    scan the labels are eight pixels tall and the hours are what goes: on
+    00427 p68 most of the ten labels came back with a wrong hour (a 9 read
+    as 0, 2, 3, 6 or 8), and the fit ran several days. The MINUTES survive. So the strip is read in several forms (_scan_strips),
+    every reading pooled at its label's place, and the line is fitted on the
+    minutes alone, modulo the hour: the slope from neighbouring labels, the
+    line the one most labels sit on. The hour is then the one most readings
+    put on that line (modulo a day, so a chart over midnight agrees with
+    itself)."""
+    x0, y0, x1, y1 = box
+    H, W = img.shape[:2]
+    ya, yb = min(H - 1, y1 + 2), min(H, y1 + 48)
+    xa, xb = max(0, x0 - 40), min(W, x1 + 40)
+    if yb - ya < 8 or xb - xa < 100:
+        return None
+    pts = []
+    for arr, k in _scan_strips(np.asarray(img)[ya:yb, xa:xb]):
+        try:
+            words = ar.ocr_words(arr, psm=6, whitelist="0123456789:")
+        except Exception:
+            continue
+        for text, wx, _wy in words:
+            m = re.fullmatch(r"(\d{1,2}):(\d{2})", text.strip())
+            if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
+                pts.append((int(m.group(1)) * 3600 + int(m.group(2)) * 60,
+                            xa + wx / float(k)))
+    # one label, however many readings: a label is ~40 px wide, and they
+    # stand well apart
+    labels = []
+    for sec, x in sorted(pts, key=lambda p: p[1]):
+        if labels and x - labels[-1]["x"][-1] <= 25:
+            labels[-1]["x"].append(x)
+            labels[-1]["s"].append(sec)
+        else:
+            labels.append({"x": [x], "s": [sec]})
+    if len(labels) < 3:
+        return None
+    for lb in labels:
+        lb["xm"] = float(np.median(lb["x"]))
+
+    def fold(d):
+        return (d + 1800.0) % 3600.0 - 1800.0
+    best = None
+    for i in range(len(labels) - 1):
+        for j in range(i + 1, min(len(labels), i + 3)):
+            dx = labels[j]["xm"] - labels[i]["xm"]
+            if dx < 20:
+                continue
+            for si in set(labels[i]["s"]):
+                for sj in set(labels[j]["s"]):
+                    dm = (sj - si) % 3600
+                    if not 0 < dm <= 1800:
+                        continue
+                    b = dm / dx
+                    a = si - b * labels[i]["xm"]
+                    on = [k for k, lb in enumerate(labels)
+                          if any(abs(fold(s - a - b * lb["xm"])) <= 45 for s in lb["s"])]
+                    score = (len(on), -b)
+                    if best is None or score > best[0]:
+                        best = (score, a, b, on)
+    if best is None or len(best[3]) < max(3, (len(labels) + 1) // 2):
+        return None
+    _sc, a, b, on = best
+    xs, vs = [], []
+    for k in on:
+        lb = labels[k]
+        d = min((fold(s - a - b * lb["xm"]) for s in lb["s"]), key=abs)
+        xs.append(lb["xm"])
+        vs.append(a + b * lb["xm"] + d)
+    A = np.vstack([np.ones(len(xs)), np.asarray(xs)]).T
+    (a, b), *_ = np.linalg.lstsq(A, np.asarray(vs), rcond=None)
+    if b <= 0:
+        return None
+    votes = {}
+    for k in on:
+        lb = labels[k]
+        for s in lb["s"]:
+            d = s - (a + b * lb["xm"])
+            hk = int(round(d / 3600.0))
+            if abs(d - hk * 3600.0) <= 45:
+                votes[hk % 24] = votes.get(hk % 24, 0) + 1
+    if not votes:
+        return None
+    a = float(a + max(sorted(votes), key=lambda h: votes[h]) * 3600.0)
+    a -= math.floor((a + b * x0) / 86400.0) * 86400.0
+    return a, float(b)
+
+
+def _scan_date(text):
+    """The sheet's "Date: m/d/yyyy" -> ISO date, or ""."""
+    m = re.search(r"Date\W{0,3}(\d{1,2})/(\d{1,2})/(\d{4})", text)
+    if not m:
+        return ""
+    mo, d, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if 1 <= mo <= 12 and 1 <= d <= 31 and 1990 <= y <= 2100:
+        return "%04d-%02d-%02d" % (y, mo, d)
+    return ""
+
+
+# how long sand pumped at surface may take to show downhole: a generous
+# wellbore transit (a 40 m3 well at 3 m3/min is 13 minutes)
+_BTM_LAG_S = 15 * 60.0
+
+
+def _scan_btm_check(chans, sample_sec, info):
+    """Btm Prop Conc on a scan, kept where it can be: the samples the pale
+    pen cannot have drawn blanked, and the channel dropped where too little
+    is left.
+
+    The pen is the palest on the sheet — on 00427 a washed tan, barely off
+    the paper — so its colour family holds a broken trace, and takes the
+    fringe of the pressure pen with it: p69 read sand for minutes before
+    any was pumped, and more at a pressure rise than the stage ever pumped.
+    It is the surface Prop Conc arriving downhole, so it can read no more
+    than Prop Conc reached in the last _BTM_LAG_S; samples that do are not
+    its own. Where what remains covers under 60% of what Prop Conc covers
+    (p71: under half the stage), it is not read at all."""
+    by = {c["label"]: c for c in chans}
+    b, p = by.get("Btm Prop Conc"), by.get("Prop Conc")
+    if b is None:
+        return chans
+    if p is None:
+        info["notes"].append("Btm Prop Conc: on a scan, with no Prop Conc to "
+                             "check its pale pen against — not read")
+        return [c for c in chans if c is not b]
+    fr = b.get("axis_frame") or (800.0, 0.0)
+    tol = 0.02 * (abs(float(fr[0]) - float(fr[1])) or 800.0)
+    bv = np.asarray(b["values"], dtype=float).copy()
+    pv = np.asarray(p["values"], dtype=float)
+    n = min(len(bv), len(pv))
+    lag = max(1, int(round(_BTM_LAG_S / float(sample_sec or 1.0))))
+    # the most Prop Conc has read over each sample's last `lag` samples
+    pz = np.nan_to_num(pv[:n], nan=-np.inf)
+    reach = np.full(n, -np.inf)
+    step = 1
+    reach[:] = pz
+    while step < lag + 1:                     # a running max by doubling
+        k = min(step, lag + 1 - step)
+        shifted = np.full(n, -np.inf)
+        shifted[k:] = reach[:n - k]
+        reach = np.maximum(reach, shifted)
+        step += k
+    bad = np.zeros(len(bv), dtype=bool)
+    with np.errstate(invalid="ignore"):
+        bad[:n] = bv[:n] > np.maximum(reach, 0.0) + tol
+    bad &= np.isfinite(bv)
+    if bad.any():
+        bv[bad] = np.nan
+        b["values"] = bv
+        b["ends"] = None
+    pc = float(np.isfinite(pv).mean()) if len(pv) else 0.0
+    bc = float(np.isfinite(bv).mean()) if len(bv) else 0.0
+    if pc <= 0 or bc < 0.6 * pc:
+        info["notes"].append(
+            "Btm Prop Conc: its pale pen did not read whole on this scan "
+            f"({bc:.0%} of the stage) — not read")
+        return [c for c in chans if c is not b]
+    if bad.any():
+        info["notes"].append(
+            f"Btm Prop Conc: {bad.sum() * sample_sec / 60.0:.1f} min left blank "
+            "where the scan's pale pen ran onto another pen's line (more sand "
+            "downhole than had been pumped)")
+    return chans
+
+
+def _extract_scanned(page, sample_sec=1.0):
+    """A STEP chart page filed as a scan -> (meta, out) as _extract_new
+    returns them, or None where no plot is found on it.
+
+    Each plot is cut out of the straightened sheet with its axes, key and
+    footer (_scan_chart_crop) and its clock fitted (_scan_clock), and read
+    by the rendered layout's own readers. The
+    chemical chart is read only from its lettered key: on a scan the key's
+    swatches are five blurred pixels, and where they do not read the pens
+    cannot be named or told apart — two greens on one axis, a wine and a
+    magenta on another — so the chart is reported, not guessed at."""
+    img, shear, boxes = _scan_charts(page)
+    if img is None or not boxes:
+        return None
+    text = _page_text(page)
+    meta = {"stage": None, "interval": "", "kind": "main", "uwi": "",
+            "date": "", "clock": False}
+    out = []
+    bands = []
+    crops = []
+    tv, th, _sc = shear
+    deg = max(abs(math.degrees(math.atan(tv))), abs(math.degrees(math.atan(th))))
+    seen_surface = False
+    for box in boxes:
+        cx0, cy0, cx1, cy1 = _scan_chart_crop(img, box, boxes)
+        crops.append((cx0, cy0, cx1, cy1))
+        # the band over the plot: up to the plot above, or a third of the
+        # plot's height — the caption bar, and over the first plot the
+        # title and the interval
+        above = [o[3] for o in boxes if o[3] < box[1]]
+        btop = max(max(above) + 2 if above else 0, box[1] - int(0.35 * (box[3] - box[1])))
+        band = _scan_band_text(img, box, btop)
+        bands.append(band)
+        crop = np.asarray(img)[cy0:cy1, cx0:cx1].astype(int)
+        cbox = (box[0] - cx0, box[1] - cy0, box[2] - cx0, box[3] - cy0)
+        # the caption says which chart; where it did not read, the first
+        # plot is the surface chart, as the sheet prints them
+        if re.search(r"Chemical\s*Chart", band, re.IGNORECASE):
+            tag = "c"
+        elif re.search(r"Surface\s*Chart", band, re.IGNORECASE):
+            tag = "t"
+        else:
+            tag = "c" if seen_surface else "t"
+        seen_surface = seen_surface or tag == "t"
+        clock = _scan_clock(crop, cbox)
+        if tag == "c":
+            got = _lettered_chem_chart(crop, sample_sec, box=cbox, clock=clock)
+            if got is None:
+                meta.setdefault("skipped", []).append(
+                    "chemical chart — on a scan its key did not read, so its "
+                    "pens cannot be named or told apart; not read")
+                continue
+        else:
+            got = None
+        try:
+            samples, chans, info = got or _extract_new_chart(crop, sample_sec, box=cbox,
+                                                             clock=clock)
+        except ValueError as e:
+            meta.setdefault("skipped", []).append(
+                f"{'surface' if tag == 't' else 'chemical'} chart — {e} (a scan)")
+            continue
+        tag, _note = _bar_tag(tag, "", chans)
+        _name_chemical(tag, chans)
+        if tag == "t":
+            chans = _scan_btm_check(chans, sample_sec, info)
+        try:
+            g = _scan_geom(page, info, (cx0, cy0), shear)
+            if g is not None:
+                info["geom"] = g
+        except Exception:
+            pass
+        if _place_on_clock(crop, info) or info.get("clock_start"):
+            meta["clock"] = True
+        info.setdefault("notes", []).append(
+            "read from a scanned page" + (f", straightened by {deg:.2f} degrees"
+                                          if deg >= 0.05 else ""))
+        out.append((tag, samples, chans, info))
+    # Stage and interval: the band over the plots, read here at the scan's
+    # resolution, then the scanner's own OCR of the page. 00427's OCR layer
+    # keeps "Interval N" on all 38 pages; the band is asked first only
+    # because it is a reading this code controls.
+    for src in bands + [text]:
+        m = re.search(r"Interval\s+(\d+)(?:\.(\d+))?(?![\d,])", src)
+        if m and meta["stage"] is None:
+            meta["stage"] = (int(m.group(1)) if m.group(2) is None
+                             else f"{int(m.group(1))}.{m.group(2)}")
+        m = re.search(r"([\d,]+\.\d+)\s*m\s*-\s*([\d,]+\.\d+)\s*m", src)
+        if m and not meta["interval"]:
+            meta["interval"] = f"{m.group(1)}-{m.group(2)} m"
+    # The sheet's date, from the info table between the plots: the scanner's
+    # OCR keeps it on some pages (00427 p67) and not others (p68), and the
+    # charts' own footers, seven pixels tall, do not read on a scan.
+    meta["date"] = _scan_date(text)
+    if not meta["date"] and len(crops) >= 2 and out:
+        ya, yb = crops[0][3], crops[1][1]
+        # psm 4 (a column of lines): the table's rules defeat psm 6
+        for psm in (4, 11):
+            if meta["date"] or yb - ya <= 20:
+                break
+            try:
+                tbl = " ".join(w[0] for w in ar.ocr_words(
+                    np.asarray(img)[ya:yb].astype(int), psm=psm, whitelist=""))
+            except Exception:
+                tbl = ""
+            meta["date"] = _scan_date(tbl)
+    return meta, out
+
+
 def extract_page(page, sample_sec=1.0):
     """-> (meta, [(chart_tag, samples, channels, info), ...])."""
+    if _scan_image(page) is not None and not _detect_tiled(page):
+        # a page that is one picture of the whole sheet (see _extract_scanned)
+        got = _extract_scanned(page, sample_sec)
+        if got is not None:
+            meta, out = got
+            return meta, _drop_impossible_axes(_fix_decimal_slip(out))
     if not _detect_tiled(page) and _detect_new(page):
         meta, out = _extract_new(page, sample_sec)
         return meta, _drop_impossible_axes(_fix_decimal_slip(out))

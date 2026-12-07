@@ -102,5 +102,46 @@ class ChartEnds(unittest.TestCase):
         self.assertTrue(gone(self.m, mod.drop_glyph_islands(self.m), (160, 299), (503, 509)))
 
 
+class BackFromUnderAnotherPen(unittest.TestCase):
+    """00200 p153 (#651): Btm Prop Conc goes under Prop Conc and shows again
+    when Prop Conc drops away. The stretch where it shows had no trace beside
+    it but the foot of its own fall, far below it, and was cleared as a mark."""
+
+    H, W = 400, 800
+
+    def scene(self):
+        m = np.zeros((self.H, self.W), bool)
+        m[380:382, 0:150] = True             # the curve along the floor
+        m[362:364, 152:181] = True           # a step up
+        m[344:346, 183:212] = True           # and another, then under the other pen
+        m[344:346, 601:631] = True           # back in view at the same level
+        m[370:379, 633] = True               # the foot of its own fall
+        m[10:30, 400:430] = True             # a logo glyph in the top band
+        m[14:26, 406:424] = False
+        return m
+
+    def test_the_stretch_back_in_view_stays(self):
+        m = self.scene()
+        out = ar.drop_glyph_islands(m, ends=False)
+        self.assertTrue(out[344:346, 601:631].all())
+        self.assertTrue(out[344:346, 183:212].all())
+
+    def test_the_logo_still_goes(self):
+        m = self.scene()
+        out = ar.drop_glyph_islands(m, ends=False)
+        self.assertTrue(gone(m, out, (10, 30), (400, 430)))
+
+    def test_a_row_of_flecks_is_not_a_stretch_of_pen(self):
+        # 00053 p141: one-pixel flecks well above the curve, level with
+        # where the curve stands much later on, are still cleared
+        m = self.scene()
+        m[250, 300:306] = True
+        m[250, 330:334] = True
+        m[250:252, 700:800] = True           # the curve, much later, at that level
+        out = ar.drop_glyph_islands(m, ends=False)
+        self.assertTrue(gone(m, out, (250, 251), (300, 334)))
+        self.assertTrue(out[344:346, 601:631].all())
+
+
 if __name__ == "__main__":
     unittest.main()

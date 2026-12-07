@@ -255,6 +255,25 @@ _LEGEND_GAP = 8.0          # key-to-label clearance, pt
 _LEGEND_TOL = 1.0          # slack when testing "the label covers this key"
 
 
+# A line that is nothing but "N/M": the stage and the job's stage count, which
+# some MView exports print as the first line of the plot's info box with no
+# "Zone" or "Stage" word anywhere on the page (00338, one per Surface sheet).
+_OF_TOTAL = re.compile(r"^\s*(\d{1,3})\s*/\s*(\d{1,3})\s*$", re.M)
+
+
+def _stage_of_total(text):
+    """The match for a bare "N/M" line with 1 <= N <= M, or None.
+
+    Only consulted when no Zone/Stage caption is on the page. A date needs a
+    year and the proppant line's sieve sizes are never a line on their own,
+    so the whole-line rule is what keeps them out (Carmine, #559)."""
+    for m in _OF_TOTAL.finditer(text or ""):
+        n, tot = int(m.group(1)), int(m.group(2))
+        if 1 <= n <= tot:
+            return m
+    return None
+
+
 def _clean_label(text):
     """'Master Conc @ Wellhead (kg/m³' -> 'Master Conc @ Wellhead'.
 
@@ -535,6 +554,7 @@ def detect_text_meta(page, meta=None):
     # the chart before's zone, and three charts came out as 19 (2), 1 (2) and
     # 1 (3). A range, "Zones 1-3", is still the multi-zone splitter's.
     m = m or ZONES_SINGLE.search(text)
+    m = m or _stage_of_total(text)
     if m:
         meta.stage = m.group(1)
     elif ocr_labels.garbled(page):
@@ -601,6 +621,15 @@ def is_chemicals(page):
 # up to ~12pt beyond the frame corner, and clipping it (the old +-10pt window
 # did) throws away the whole axis's top tick.
 _TICK_GAP = 1.5
+# ...on a page whose numbers come from its own text layer, where every bbox
+# is exact. The 2021 MView export (00525, 00527) sets one tick's rate and
+# concentration labels a little under 2pt apart instead of touching, and at
+# 1.5 every label became a run of its own: the band read as ONE axis, its
+# largest label (the concentration's) was taken for the rate, and Slurry
+# Rate came out tens of times too high (Carmine, #579, #580).
+# The gap between two ticks' runs is never under 20pt on any template, so
+# 4pt cannot join neighbouring ticks; OCR'd boxes keep the old figure.
+_TICK_GAP_TEXT = 4.0
 _BAND_PAD = 30.0
 
 
@@ -663,8 +692,9 @@ def _axis_columns(page, frame, orient, band):
         runs.append((bbox[lo_i], bbox[hi_i], v))
     runs.sort()
     groups = []
+    gap = _TICK_GAP if ocr_labels.garbled(page) else _TICK_GAP_TEXT
     for lo, hi, v in runs:
-        if groups and lo - groups[-1][-1][1] < _TICK_GAP:
+        if groups and lo - groups[-1][-1][1] < gap:
             groups[-1].append((lo, hi, v))
         else:
             groups.append([(lo, hi, v)])
@@ -980,10 +1010,53 @@ def _axes_by_curve(meta, blocks):
         cols = axes.get(band) if band else None
         if not cols:
             continue
+        index = _columns_by_unit(block, len(cols))
         for i, (_rgb, _text, col) in enumerate(block):
             if col and col not in out:
-                out[col] = float(cols[min(i, len(cols) - 1)])
+                k = index[i] if index else min(i, len(cols) - 1)
+                out[col] = float(cols[k])
     return out
+
+
+def _legend_unit(text):
+    """'Master Conc @ Formation (kg/m³)' -> 'kg/m3'; '' when none."""
+    m = re.search(r"\(([^()]*)\)?\s*$", text.strip())
+    if not m:
+        return ""
+    return re.sub(r"\s+", "", m.group(1)).replace("³", "3").lower()
+
+
+def _columns_by_unit(block, ncols):
+    """[column index per legend entry] when the block shares axes by unit,
+    else None.
+
+    Positional pairing (k-th curve, k-th column) only holds while every curve
+    has a column of its own, or the shared one is the last. A 2021 MView
+    Surface sheet (00338) lists rate, wellhead conc, formation conc and one
+    friction-reducer additive, and prints THREE columns per tick — rate,
+    concentration, additive: the two concentrations share the kg/m3 axis.
+    Positionally the formation conc read against the additive's L/m3 axis
+    and came out some thirty times too low (Carmine, #559). Where the
+    block is longer than the column list and its distinct units, in legend
+    order, are exactly as many as the columns, each unit takes the next
+    column and every curve reads against its own unit's axis."""
+    if len(block) <= ncols:
+        return None
+    order, index = [], []
+    for _rgb, text, _col in block:
+        u = _legend_unit(text)
+        if not u:
+            return None
+        # the rotated layout clips a trailing unit mid-token ("(m³/m")
+        same = [k for k, w in enumerate(order)
+                if w == u or (min(len(w), len(u)) >= 3 and
+                              (w.startswith(u) or u.startswith(w)))]
+        if same:
+            index.append(same[0])
+        else:
+            order.append(u)
+            index.append(len(order) - 1)
+    return index if len(order) == ncols else None
 
 
 def _resample(t_min, values, sample_min):

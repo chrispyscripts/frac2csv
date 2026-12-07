@@ -123,10 +123,13 @@ class Collapse(unittest.TestCase):
         self.assertEqual(res[0]["meta"]["start_time"], "09:00:00")
 
     def test_a_zone_with_one_sheet_is_untouched(self):
+        # kept, not dropped — but the sheet's name is not the stage's: a lone
+        # sheet goes out under its bare zone number like a paired one
+        # (Carmine, #580; see tests/test_calfrac_mview_flags.py)
         res = [_chart("5 Surface", ("Tr Press",))]
         pipeline._pick_variant(res, [])
         self.assertEqual(len(res), 1)
-        self.assertEqual(res[0]["meta"]["stage"], "5 Surface")
+        self.assertEqual(res[0]["meta"]["stage"], "5")
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ import canyon
 import frac_core as fc
 import halliburton_ifs as ifs
 import leucrotta as lc
+import baker_jobmaster
 import bj1
 import bj_zing
 import bj_fracturing
@@ -613,6 +614,15 @@ def _split_progress(page, meta, samples, data, ztimes, sample_sec, notes, pno,
                                  f"into the {len(listed)} it does list, with "
                                  f"their printed start times choosing the "
                                  f"cuts")
+        if bounds is None:
+            # Back to the data, which the sheet could not resolve or does not
+            # exist for: a concentration pause is a boundary when the pumps
+            # also came down inside it (see cprog.split_page_at_pumps).
+            bounds = cprog.split_page_at_pumps(samples, data, nz, sample_sec)
+            if bounds is not None:
+                notes.append(f"p{pno + 1}: zones {lo}-{hi} — split on the "
+                             f"concentration pauses that hold a pumping break, "
+                             f"one per zone change")
         if bounds is None:
             fallback = cprog.table_split(ztimes, lo, hi, len(samples),
                                          sample_sec, span_min)
@@ -1522,6 +1532,15 @@ def _trican_clock(doc, results, notes):
         notes.append(f"Trican STAGE INFORMATION unreadable, so its charts "
                      f"keep no clock — {e}")
         return
+    # stage_clock numbers the sheets in document order, which is the stage
+    # number only where a book prints stages 1, 2, 3 ... once each; each
+    # chart's own sheet is the one printed after it (00266: the stages after
+    # a jump in its numbering took other stages' sheets, the last of them
+    # none, and exported undated).
+    try:
+        by_page = tcharts.sheet_after_chart(doc) if clocks else {}
+    except Exception:                           # pragma: no cover - defensive
+        by_page = {}
     if not clocks:
         # A book printed as pictures (00327, #807): the sheet after each
         # scanned stage chart, read by OCR
@@ -1546,7 +1565,8 @@ def _trican_clock(doc, results, notes):
         m = re.match(r"\d+", str(md.get("stage")).strip())
         if not m:
             continue
-        entry = clocks.get(int(m.group(0)))
+        entry = clocks.get(by_page.get(r.get("page")) if by_page
+                           else int(m.group(0)))
         if not entry:
             continue
         if md.get("clock_chart"):
@@ -1614,6 +1634,145 @@ def _trican_clock(doc, results, notes):
                         f"the table's, not the chart's" if resolved else ""))
 
 
+def _trican_chem_read(page, pno, twin, info, samples, chem, notes):
+    """A layout-A stage page's CHEMICAL CONCENTRATIONS chart -> a series of
+    its own, one channel per pen its legend names (trican_charts.
+    extract_chem_page), on the treatment chart's sample grid. Held in
+    `chem` rather than the results: see _trican_chem_follow. Nothing at all
+    where the page has no such chart or its legend names no pen."""
+    import numpy as np
+    try:
+        got = tcharts.extract_chem_page(page, info, samples)
+    except Exception as e:
+        notes.append(f"p{pno + 1}: Trican chemical chart not read — {e}")
+        return
+    if not got:
+        return
+    chans, cinfo = got
+    if not chans:
+        if cinfo.get("notes"):
+            notes.append(f"p{pno + 1}: Trican chemical chart, no pen read — "
+                         + "; ".join(cinfo["notes"][:3]))
+        return
+    data = {c["label"]: c["values"] for c in chans}
+    frames = {c["label"]: c["axis_frame"] for c in chans}
+    md = dict(twin["meta"])
+    md["title"] = f"{md.get('title') or 'Stage'} (chemical)"
+    md["warnings"] = list(cinfo.get("notes") or ())
+    r = _series(md, np.array(samples, float), data,
+                "Trican chemical chart (raster)", pno + 1,
+                {c["label"]: c["unit"] for c in chans},
+                geom=cinfo.get("geom"), scales=dict(frames), frames=frames,
+                deduced={c["label"]: c["deduced"] for c in chans
+                         if c.get("deduced") is not None})
+    # the chart it follows, and that chart's readings as they were read, so
+    # whatever the timing passes cut from the treatment chart can be found
+    r["_tri_twin"] = twin
+    r["_tri_was"] = {k: np.array(v, float) for k, v in twin["data"].items()}
+    chem.append(r)
+
+
+def _tri_head(now, was, n):
+    """Where a chart's samples now start among the samples it was read
+    with -> index, or None. The passes cut a chart (a head, a tail) and
+    move it; they never re-read it, so what is left is a run of the
+    readings it had, every channel at the same offset."""
+    import numpy as np
+    keys = [k for k in now if k in was]
+    if not keys or n <= 0:
+        return None
+    n0 = len(was[keys[0]])
+    if n > n0:
+        return None
+
+    def at(h):
+        return all(len(was[k]) >= h + n and np.array_equal(
+            np.asarray(now[k][:n], float), was[k][h:h + n], equal_nan=True)
+            for k in keys)
+    if at(0):
+        return 0
+    first = np.asarray(now[keys[0]][:1], float)
+    w0 = was[keys[0]][:n0 - n + 1]
+    cands = (np.flatnonzero(np.isnan(w0)) if np.isnan(first[0])
+             else np.flatnonzero(w0 == first[0]))
+    for h in cands:
+        if at(int(h)):
+            return int(h)
+    return None
+
+
+def _trican_chem_follow(results, chem, notes):
+    """Each layout-A chemical chart takes the clock and the cuts of the
+    treatment chart printed above it, and goes into the results beside it.
+
+    The two charts of a page are one window: the same frame, the same Clock
+    Time and Elapsed Time strips, the same minutes (trican_charts.
+    extract_chem_page puts the chemical pens on the treatment chart's own
+    sample grid). So the chemical chart is kept out of every pass that
+    places and cuts the stage charts — _trican_clock, _trican_order,
+    _trican_continuous, _hand_over_tails all see exactly what they saw
+    before it was read — and afterwards takes whatever those passes made of
+    the treatment chart: its date and start, and the same samples, by
+    finding where the treatment chart's remaining readings sit among the
+    ones it was read with. A chemical chart whose treatment chart is no
+    longer in the results goes with it."""
+    import numpy as np
+    if not chem:
+        return
+    placed = 0
+    for rc in chem:
+        rt = rc.pop("_tri_twin", None)
+        was = rc.pop("_tri_was", None)
+        idx = next((i for i, r in enumerate(results) if r is rt), None)
+        if rt is None or idx is None:
+            continue
+        n = len(rt["samples"])
+        h = _tri_head(rt["data"], was or {}, n)
+        if h is None:
+            notes.append(f"p{rc.get('page')}: Trican chemical chart left out — "
+                         f"its treatment chart's samples could not be matched "
+                         f"to the ones it was read with")
+            continue
+        sec = _sample_sec(rt)
+
+        def cut(v, a, b):
+            v = np.asarray(v, float)[a:b]
+            return np.concatenate([v, np.full(max(0, (b - a) - len(v)), np.nan)])
+        full = rc["data"]
+        ho = rt.get("handover")
+        if ho is not None and ho.get("samples") is not None:
+            # the minutes the treatment chart handed to the next stage's,
+            # kept beside it for the Lab to draw: the same minutes here
+            k = len(ho["samples"])
+            rc["handover"] = {"to": ho.get("to"),
+                              "samples": np.array(ho["samples"], float),
+                              "data": {l: cut(v, h + n, h + n + k)
+                                       for l, v in full.items()}}
+        rc["data"] = {k: cut(v, h, h + n) for k, v in full.items()}
+        rc["deduced"] = {k: np.asarray(v, bool)[h:h + n]
+                         for k, v in (rc.get("deduced") or {}).items()}
+        rc["samples"] = np.array(rt["samples"], float)
+        if rc.get("geom") and h:
+            rc["geom"] = dict(rc["geom"])
+            rc["geom"]["ta"] = rc["geom"].get("ta", 0.0) - h * sec
+        own = list(rc["meta"].get("warnings") or ())
+        md = dict(rt["meta"])
+        md["title"] = f"{md.get('title') or 'Stage'} (chemical)"
+        md["warnings"] = own
+        md["duration_min"] = n * sec / 60.0
+        if h or n != len(was[next(iter(was))]):
+            md["warnings"].append(
+                "timed and cut with the treatment chart above it on this page, "
+                "which plots the same minutes")
+        rc["meta"] = md
+        results.insert(idx + 1, rc)
+        placed += 1
+    if placed:
+        notes.append(f"{placed} Trican chemical chart(s) read pen by pen, each "
+                     f"pen named from the chart's own legend, and timed with "
+                     f"the treatment chart above it on the same page")
+
+
 def _route_b_notes(notes):
     """A layout-B reader's notes -> (the axis drops, the stage's own notes).
 
@@ -1664,7 +1823,7 @@ def _nearest_date(date_str, table_s, chart_s):
     return best[1]
 
 
-def _trican_order(results, notes, slack_min=10.0):
+def _trican_order(results, notes, slack_min=10.0, tail_min=30.0):
     """A Trican stage placed out of order, put where its stage number says.
 
     Each chart is clocked from its own axis and dated from its STAGE
@@ -1679,7 +1838,17 @@ def _trican_order(results, notes, slack_min=10.0):
     ends, or ends after the next one starts, is tried elsewhere — its own
     clock a day either side, then its sheet's time (and twelve hours either
     side of it) — and moved to the first that fits between its neighbours.
-    One that fits nowhere is left as it was, and the overlap note stands."""
+    One that fits nowhere is left as it was, and the overlap note stands.
+
+    "Ends after the next one starts" allows the chart's tail: a Trican stage
+    chart runs on past its stage, into the next one's opening minutes, and
+    _hand_over_tails trims that later. 00218's stage 1 chart plots to 01:33
+    and stage 2's opens at 01:22; with ten minutes allowed, stage 1 (whose
+    sheet and chart differ, so it was tried first) was moved back a day, and
+    stage 2, then on top of stage 3 by the same eleven-minute tail, went to
+    13:28 — twelve hours from its own clock (#689's file). So a stage that
+    still STARTS between its neighbours' starts may overlap them by up to
+    `tail_min`; past that, or out of start order, it is out of place."""
     tri = []
     for r in results:
         if (r.get("type") != "series" or not str(r.get("source") or "").startswith("Trican")
@@ -1692,6 +1861,7 @@ def _trican_order(results, notes, slack_min=10.0):
         return 0
     tri.sort(key=lambda t: t[0])
     slack = timedelta(minutes=slack_min)
+    tail = timedelta(minutes=max(tail_min, slack_min))
 
     def span(r, t0=None):
         t0 = t0 or _abs_start(r)
@@ -1713,10 +1883,15 @@ def _trican_order(results, notes, slack_min=10.0):
              + [i for i, (_s, r) in enumerate(tri) if not suspect(r)])
     for i in order:
         st, r = tri[i]
-        prev_end = span(tri[i - 1][1])[1] if i else None
+        prev_start, prev_end = span(tri[i - 1][1]) if i else (None, None)
         next_start = span(tri[i + 1][1])[0] if i + 1 < len(tri) else None
-        fits = lambda a, b: ((prev_end is None or a >= prev_end - slack)
-                             and (next_start is None or b <= next_start + slack))
+
+        def fits(a, b):
+            # between its neighbours' starts, a tail's overlap allowed
+            over = tail if ((prev_start is None or a > prev_start)
+                            and (next_start is None or a < next_start)) else slack
+            return ((prev_end is None or a >= prev_end - over)
+                    and (next_start is None or b <= next_start + over))
         t0, t1 = span(r)
         if fits(t0, t1):
             continue
@@ -2022,6 +2197,7 @@ def _bridge_step_gaps(results, notes):
     filled_n, filled_s, charts, ends_n = 0, 0.0, 0, 0
     for r in results:
         held = r.pop("held_ends", None) or {}  # step1's word, read here only
+        tops = r.pop("off_top", None) or {}    # likewise
         if r.get("type") != "series" or not str(r.get("source") or "").startswith("STEP"):
             continue
         data = r.get("data") or {}
@@ -2044,6 +2220,26 @@ def _bridge_step_gaps(results, notes):
         last_any = max(e[1] for e in ends)
         ded = r.setdefault("deduced", {})
         touched = False
+        read = {k: np.asarray(v, float) for k, v in data.items()}   # as read, before any fill
+
+        def others_rest(label, a, b):
+            """Do the chart's other rates and concentrations lie on their
+            floors through samples a..b? Most of their readings there, and
+            at least one of them read across most of it."""
+            on = seen = 0
+            for k, v in read.items():
+                if k == label or len(v) != n or _is_pressure(r, k):
+                    continue
+                ax = _axis_of(r, k)
+                if not ax or max(ax) <= min(ax):
+                    continue
+                w = v[a:b + 1]
+                w = w[np.isfinite(w)]
+                if len(w) < 0.5 * (b - a + 1):
+                    continue
+                seen += len(w)
+                on += int(((w - min(ax)) / (max(ax) - min(ax)) <= STEP_REST_FLOOR).sum())
+            return seen > 0 and on >= 0.8 * seen
         for label in list(data.keys()):
             vals = np.asarray(data[label], float).copy()
             if len(vals) != n:
@@ -2056,8 +2252,17 @@ def _bridge_step_gaps(results, notes):
             def resting(x):
                 return (axis is not None and span and span > 0
                         and (x - lo) / span <= STEP_REST_FLOOR)
+            off = np.zeros(n, bool)
+            for i0, i1 in tops.get(label) or ():
+                off[max(0, int(i0)):max(0, int(i1) + 1)] = True
             for g in runs:
                 a, b = g["start"], g["end"]
+                if off[a:b + 1].any():
+                    # off the top of its axis: blank, as the client asked
+                    # (#97). The readings either side are the climb out and
+                    # the fall back, and a line between them is a number
+                    # the chart never drew.
+                    continue
                 if g["kind"] in (gaps.MISSING, gaps.AT_FLOOR, gaps.UNKNOWN):
                     x0, x1 = g["before"], g["after"]
                     if gaps.is_missing(x0) or gaps.is_missing(x1):
@@ -2076,6 +2281,19 @@ def _bridge_step_gaps(results, notes):
                     if (g["n"] * sec > STEP_FLOOR_GAP_S and lo is not None
                             and not _is_pressure(r, label)
                             and (resting(x0) != resting(x1))):
+                        vals[a:b + 1] = lo
+                    # ...and so was one whose both ends are in mid-air, when
+                    # the chart's other rates and concentrations lie on the
+                    # floor through the gap: the job was shut down, and the
+                    # curve went down and came back up on strokes too steep
+                    # to trace. 00183 chart 31's SSI-3 Conc left the page at
+                    # 0.75 L/m3 at 922 min and came back at 0.3 at 976, with
+                    # every other additive on the floor between, and the
+                    # line drew a 54-minute slope the page does not have.
+                    elif (g["n"] * sec > STEP_FLOOR_GAP_S and lo is not None
+                            and not _is_pressure(r, label)
+                            and not resting(x0) and not resting(x1)
+                            and others_rest(label, a, b)):
                         vals[a:b + 1] = lo
                     mark[a:b + 1] = True
                 elif g["kind"] == gaps.TRAIL:
@@ -2433,9 +2651,21 @@ def _still_pumping_after(a, off, sec):
     # that is starting carries pad, at zero, and ramps UP. So the tail is
     # only claimed back when the stage is still carrying proppant where the
     # cut falls.
-    conc = pick("prop", "conc")
-    if conc is None:
+    # ...anywhere in the pipe: the WELLHEAD conc of a stage being flushed is
+    # already 0 while the downhole one still carries the last of its sand
+    # (Trican's DH, STEP's Btm). Read off the wellhead pen alone, a Trican
+    # stage cut during its flush was taken for the next one starting, and
+    # once layout A's floor read 0 rather than 1.4% of the axis, those
+    # stages lost their flush and shutdown to the next stage. So the most
+    # any proppant conc shows, sample by sample.
+    concs = [np.asarray(v, float) for label, v in (a.get("data") or {}).items()
+             if "conc" in str(label).lower()
+             and any(w in str(label).lower() for w in ("prop", "sand"))
+             and len(v) == len(rate)]
+    if not concs:
         return off                  # no evidence either way: leave the cut alone
+    with np.errstate(all="ignore"):
+        conc = np.nanmax(np.vstack(concs), axis=0) if len(concs) > 1 else concs[0]
     cfin = conc[np.isfinite(conc)]
     if cfin.size < 60 or float(cfin.max()) <= 0:
         return off
@@ -3784,7 +4014,7 @@ def _offset_well_names(results, notes, near=40.0):
             if new == label or new in (r.get("data") or {}):
                 continue
             for key in ("data", "units", "scales", "frames", "deduced",
-                        "labels", "held_ends"):
+                        "labels", "held_ends", "off_top"):
                 d = r.get(key)
                 if isinstance(d, dict) and label in d:
                     d[new] = d.pop(label)
@@ -3835,7 +4065,7 @@ def _step_borrowed_names(results, notes):
             if new in (r.get("data") or {}):
                 continue
             for key in ("data", "units", "scales", "frames", "deduced",
-                        "labels", "held_ends"):
+                        "labels", "held_ends", "off_top"):
                 d = r.get(key)
                 if isinstance(d, dict) and label in d:
                     d[new] = d.pop(label)
@@ -3890,7 +4120,7 @@ def _step_chem_names_borrowed(results, notes, near=60.0, tol=0.03):
                 continue
             new = like[0]
             for key in ("data", "units", "scales", "frames", "deduced",
-                        "labels", "held_ends"):
+                        "labels", "held_ends", "off_top"):
                 d = r.get(key)
                 if isinstance(d, dict) and label in d:
                     d[new] = d.pop(label)
@@ -3923,7 +4153,7 @@ def _step_chem_names_borrowed(results, notes, near=60.0, tol=0.03):
                     or abs(fr[0] - lfr[0]) > tol * span or abs(fr[1] - lfr[1]) > tol * span):
                 continue
             for key in ("data", "units", "scales", "frames", "deduced",
-                        "labels", "held_ends"):
+                        "labels", "held_ends", "off_top"):
                 d = r.get(key)
                 if isinstance(d, dict) and label in d:
                     d[new] = d.pop(label)
@@ -4815,6 +5045,20 @@ def _pick_variant(results, notes):
             # reach a numpy `samples` array and raise
             _d = id(drop)
             results[:] = [r for r in results if id(r) != _d]
+    # A zone that printed ONE sheet in the whole filing has nothing to choose
+    # between, but its tag is still the sheet's name, not the stage's: it went
+    # out as "1 Surface" where its paired neighbours went out as "1", "2"
+    # (Carmine, #580).
+    # Only the clean case is stripped — one run, one sheet, and no other chart
+    # already under the bare number — so a reversed pair the walk above could
+    # not prove ("15 BH" then "15 Surface") stays as two honest keys.
+    taken = {str((r.get("meta") or {}).get("stage") or "") for r in results
+             if r.get("type") == "series" and r.get("source") == "CalFrac chart"}
+    for base, runs in groups.items():
+        if len(runs) != 1 or len(runs[0]) != 1 or not base or base in taken:
+            continue
+        (only,) = runs[0].values()
+        only["meta"]["stage"] = base
     if dropped:
         bits = ", ".join(f"{b} (kept {k})" for b, _d, k, _n in dropped)
         notes.append(f"Calfrac prints each zone twice; kept one sheet per "
@@ -5211,6 +5455,9 @@ def extract_document(doc, sample_sec=1.0, enable_raster=True, filename=None,
     # all 23 stages of 00583 and the report Carmine filed had no clue in it.
     # {note text: [pages]}, so 23 pages of the same cause read as one line.
     _trican_drops = {}
+    # layout-A chemical charts, held out of the results until the timing
+    # passes are done with the treatment charts (_trican_chem_follow)
+    _tri_chem = []
     # the Hal-1 EVENT LOG, read once per document and only when a raster
     # treatment plot actually needs a calendar to date itself against
     _hal_events = [None]
@@ -5400,6 +5647,26 @@ def extract_document(doc, sample_sec=1.0, enable_raster=True, filename=None,
                 notes.append(f"p{pno + 1}: Liberty chart failed — {e}")
             continue
 
+        # Baker Hughes' own JobMaster books (2015: 00065, 00066 — #666, #719,
+        # "No extractable data"): BJ's program under the Baker Hughes banner,
+        # titled "... - Frac #N" and read on the job's elapsed minutes. Ahead
+        # of bj1, whose JobMaster title test takes a "... Frac #N" line when
+        # its prefix is short and would then read the treatment charts while
+        # their chemical twins and the whole-job pair came here. BJ's own
+        # books print no Baker Hughes banner (baker_jobmaster.detect).
+        if baker_jobmaster.detect(page, text):
+            try:
+                got = baker_jobmaster.extract_page(page, sample_sec)
+                results.append(_series(_md(got["meta"]), got["samples"],
+                                       got["data"], got["source"], pno + 1,
+                                       got["units"], geom=got["geom"],
+                                       scales=got["scales"],
+                                       frames=got["frames"]))
+                results[-1].update(baker_jobmaster.result_extra(got))
+            except Exception as e:
+                notes.append(f"p{pno + 1}: Baker Hughes JobMaster chart failed — {e}")
+            continue
+
         # BJ's 2026 ZingChart render (#796, #797) before BJ-1: it prints no
         # BJ-1 title and no "Mon-DD HH:MM" clock, so bj1 never sees it
         blank = bj_zing.empty_chart(page)
@@ -5581,6 +5848,9 @@ def extract_document(doc, sample_sec=1.0, enable_raster=True, filename=None,
                         meta, samples, data, "Trican treatment chart (raster)",
                         pno + 1, units, geom=info.get("geom"), frames=frames,
                         deduced=deduced))
+                    if not md.get("continuous") and not _tscan:
+                        _trican_chem_read(page, pno, results[-1], info,
+                                          samples, _tri_chem, notes)
             except Exception as e:
                 notes.append(f"p{pno + 1}: Trican chart failed — {e}")
             continue
@@ -5723,6 +5993,12 @@ def extract_document(doc, sample_sec=1.0, enable_raster=True, filename=None,
                                 if c.get("ends")}
                         if held:
                             results[-1]["held_ends"] = held
+                        # where each curve is off the top of its axis: the
+                        # same step leaves those gaps blank (#97)
+                        top = {c["label"]: c["off_top"] for c in chans
+                               if c.get("off_top")}
+                        if top:
+                            results[-1]["off_top"] = top
                         # an offset chart's wells, for _offset_well_names
                         offs = {c["label"]: c["offset"] for c in chans
                                 if c.get("offset")}
@@ -5913,6 +6189,10 @@ def extract_document(doc, sample_sec=1.0, enable_raster=True, filename=None,
             results.append(_series(_mm, samples, data,
                                    "CalFrac chart", pno + 1,
                                    geom=geom, scales=scales))
+
+    # JobMaster chemical charts take their treatment chart's stage; the
+    # whole-job re-plot is not a stage (baker_jobmaster.follow)
+    baker_jobmaster.follow(results, notes, doc)
 
     # CalFrac/MView 2013-vintage: a stage's channels are split across several
     # consecutive chart pages, only the FIRST of which carries the stage
@@ -6132,6 +6412,8 @@ def extract_document(doc, sample_sec=1.0, enable_raster=True, filename=None,
     _step_chart_reprints(results, notes)
     # consecutive charts that print the same minutes twice
     _hand_over_tails(results, notes)
+    # a Trican chemical chart takes its treatment chart's clock and cuts
+    _trican_chem_follow(results, _tri_chem, notes)
 
     # --- SK 'FracR' per-stage engineering tables (document-level) ---
     if any(sk.detect(doc[p]) for p in range(npages)):

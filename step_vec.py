@@ -106,6 +106,61 @@ def _rgb_int(c):
     return (r << 16) | (g << 8) | b
 
 
+def _tick_rows(page):
+    """y of every short black horizontal stub on the page, near-duplicates
+    merged — the axis tick marks the frame draws at each gridline."""
+    ys = []
+    for d in page.get_drawings():
+        c = d.get("color")
+        if c is None or _rgb_int(c) != 0:
+            continue
+        for item in d["items"]:
+            if item[0] != "l":
+                continue
+            p, q = item[1], item[2]
+            if abs(p.y - q.y) < 0.05 and 1.0 < abs(p.x - q.x) < 8.0:
+                ys.append((p.y + q.y) / 2)
+    rows = []
+    for y in sorted(ys):
+        if rows and y - rows[-1][-1] < 0.5:
+            rows[-1].append(y)
+        else:
+            rows.append([y])
+    return [float(np.mean(r)) for r in rows]
+
+
+def _snap_ladder(ladder, rows):
+    """A colour's [(value, label_y)] moved onto the tick marks it names.
+
+    These charts stack two or three value ladders on each side of the plot,
+    one text row per colour, so a label's centre is NOT the height of the
+    gridline it annotates: each row sits a fixed few points above or below
+    the frame's own tick mark (00106 p61: one row above, the next below, on
+    both charts). Fitting the scale to label centres read every colour off
+    by its row's offset — the second row's Btm Prop Conc about 2% of full
+    scale high, its zero baseline never reaching zero, and level ink in two
+    colours read as two values (Carmine, #93). Where every label of the
+    colour has its own tick mark at one common offset, the fit is taken at
+    the marks; otherwise the label centres stand, as before."""
+    if len(ladder) < 2 or len(rows) < len(ladder):
+        return ladder
+    ys = sorted(y for _v, y in ladder)
+    gap = min(b - a for a, b in zip(ys, ys[1:])) if len(ys) > 1 else 0.0
+    if gap <= 1.0:
+        return ladder
+    out, used, offs = [], set(), []
+    for v, y in ladder:
+        i = min(range(len(rows)), key=lambda k: abs(rows[k] - y))
+        if i in used or abs(rows[i] - y) > min(10.0, 0.35 * gap):
+            return ladder
+        used.add(i)
+        offs.append(y - rows[i])
+        out.append((v, rows[i]))
+    if max(offs) - min(offs) > 1.0:
+        return ladder
+    return out
+
+
 def _bands(spans):
     """Chart bands, one per plot, split on the 'Time (min)' axis captions."""
     ys = sorted(y for _c, t, _x, y in spans if t.lower().startswith("time ("))
@@ -170,6 +225,7 @@ def extract_page(page, sample_sec=1.0):
                 pts.append((item[4].x, item[4].y))
 
     data, units, axes, axes_frame = {}, {}, {}, {}
+    tick_rows = _tick_rows(page)
     t_lo = t_hi = None
     geom = None
     for ylo, yhi in bands:
@@ -228,7 +284,11 @@ def extract_page(page, sample_sec=1.0):
         band_top = min(min(y for _v, y in t) for t in ticks.values()) - 2
         band_bot = max(max(y for _v, y in t) for t in ticks.values()) + 2
         for c, label in named.items():
-            vfit = _fit(ticks.get(c, []))
+            # the scale is fitted at the frame's tick marks, not at the
+            # label centres (see _snap_ladder); the clip below still works
+            # from the labels, as before
+            vfit = _fit(_snap_ladder(ticks.get(c, []),
+                                     [r for r in tick_rows if ylo < r <= yhi]))
             pts = strokes.get(c)
             if vfit is None or not pts:
                 continue

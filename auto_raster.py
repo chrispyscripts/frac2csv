@@ -1469,6 +1469,7 @@ GLYPH_NEAR = 0.05        # of plot height: how close to the trace still belongs
 GLYPH_PAD = 0.03         # of plot width: how far to look sideways for the trace
 GLYPH_TOP = 0.10         # of plot height: the band the logo prints in (6% measured)
 GLYPH_TALL = 0.04        # of plot height: a piece this tall past the end is a fall
+GLYPH_STROKE = 8         # columns: a piece this wide (and two rows tall) is a stretch of pen
 
 
 def _components(sub):
@@ -1588,17 +1589,42 @@ def drop_glyph_islands(sub, ends=True):
                 a = max(0, cp["c0"] - pad)
                 b = min(W - 1, cp["c1"] + pad)
                 cols = have[(have >= a) & (have <= b)]
-                if not len(cols):
-                    # No trace beside it at all: fall back to the nearest columns
-                    # that do carry one, so a real spike standing off on its own —
-                    # the green needles at the left of 00184 p37 — is still
-                    # measured against the curve it belongs to rather than
-                    # condemned for being alone.
+                # No trace beside it at all: fall back to the nearest columns
+                # that do carry one, so a real spike standing off on its own —
+                # the green needles at the left of 00184 p37 — is still
+                # measured against the curve it belongs to rather than
+                # condemned for being alone.
+                if len(cols):
+                    sides = [cols]
+                else:
                     j = int(np.argmin(np.abs(have - (cp["c0"] + cp["c1"]) // 2)))
-                    cols = have[j:j + 1]
-                t0 = float(np.nanmin(lo[cols]))
-                t1 = float(np.nanmax(hi[cols]))
-                gap = max(t0 - cp["y1"], cp["y0"] - t1, 0.0)
+                    sides = [have[j:j + 1]]
+                # A stretch of pen, though, is also measured against the
+                # nearest trace on each side the window finds none on. A
+                # curve that comes back into view after running hidden under
+                # another pen picks up where it went under, on its left: on
+                # 00200 p153 Btm Prop Conc goes under Prop Conc at 10:01, and
+                # when Prop Conc drops away at 10:25 it shows again, at the
+                # same 245 kg/m3, until its own fall at 10:31. The only trace
+                # in reach of that stretch was the foot of the fall, 167 rows
+                # below it, and the stretch was cleared as a mark — the curve
+                # read 0 from 10:01 (Carmine, #651). Only a stretch of pen:
+                # GLYPH_STROKE columns and two rows at least. A row of
+                # one-pixel orange flecks — 00053 p141 has one along 156
+                # kg/m3, under the yellow line, with the curve at 68 — lines
+                # up with the curve somewhere if every side is asked, and
+                # one of them was read as a spike. Measured against the
+                # window's columns as before, so nothing that was spared is
+                # condemned now.
+                if (cp["c1"] - cp["c0"] + 1 >= GLYPH_STROKE
+                        and cp["y1"] - cp["y0"] + 1 >= 2):
+                    if not len(cols) or cols[0] > cp["c0"]:
+                        sides.append(have[have < cp["c0"]][-1:])
+                    if not len(cols) or cols[-1] < cp["c1"]:
+                        sides.append(have[have > cp["c1"]][:1])
+                gap = min((max(float(np.nanmin(lo[s])) - cp["y1"],
+                               cp["y0"] - float(np.nanmax(hi[s])), 0.0)
+                           for s in sides if len(s)), default=np.inf)
                 if gap <= near:
                     spared.append(cp)
             if not spared:
@@ -1684,6 +1710,37 @@ def drop_glyph_islands(sub, ends=True):
         for i in cp["runs"]:
             c, y0, y1 = runs[i]
             out[y0:y1 + 1, c] = False
+    return out
+
+
+def off_top(sub, t_cols, samples):
+    """The samples a curve spends off the top of its axis -> [(first, last)
+    sample index, ...], empty when it never leaves.
+
+    curve_positions(edge_blank=True) blanks a run of EDGE_RUN or more columns
+    whose ink lies along the frame's top row: the plotter's clip, not a
+    reading, and blank is what the client asked for there (#97). The STEP
+    gap bridging (pipeline._bridge_step_gaps) joins every other gap with a
+    straight line, and joined this one too — 00183 chart 31's pressure leaves
+    a 0..60 axis at 966 min and came back as a line from 32 to 38 MPa across
+    the seven minutes it was off the top. This is how it learns which gaps
+    those are. `t_cols` is each column's time on the samples' clock."""
+    sub = np.asarray(sub, bool)
+    if sub.ndim != 2 or sub.shape[0] <= 2:
+        return []
+    idx = np.flatnonzero(sub[0])
+    if not len(idx):
+        return []
+    samples = np.asarray(samples, float)
+    t_cols = np.asarray(t_cols, float)
+    out = []
+    for grp in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
+        if len(grp) < EDGE_RUN:
+            continue
+        i0 = int(np.searchsorted(samples, t_cols[grp[0]], side="left"))
+        i1 = int(np.searchsorted(samples, t_cols[grp[-1]], side="right")) - 1
+        if i1 >= i0:
+            out.append((i0, i1))
     return out
 
 
@@ -2092,6 +2149,10 @@ def extract(img, sample_sec=1.0, plot=None, glyphs=False,
                          # against this so a curve lands on its own ink in
                          # ghost mode instead of on a guessed 0..peak scale.
                          "axis_frame": (float(a + b * y0), float(a + b * y1))})
+        if edge_blank:
+            top = off_top(sub, t_cols, samples)
+            if top:
+                channels[-1]["off_top"] = top
     if not channels:
         raise ValueError("no channel could be calibrated; " + "; ".join(notes[:3]))
     info = {"plot": (x0, y0, x1, y1), "t0_seconds": float(t_start),

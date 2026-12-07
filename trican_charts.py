@@ -44,11 +44,10 @@ LAYOUT A (one template, 2015-2016, pixel-identical across all 82 documents):
 
 LAYOUT B is documented at the section break further down.
 
-Only the main chart of each layout is read.  Both layouts also file a
-chemical-concentration chart, whose series are job-specific (FR-9, S-2,
-Busan, CC-7, Aqucar GA50 ...) and one of which is always drawn in black or
-near-black; naming them needs a legend OCR pass, which is not worth carrying
-until someone asks for chemicals.
+Both layouts also file a chemical-concentration chart, whose pens are
+job-specific additives, one of which is always drawn in black or near-black.
+Layout A's is read pen by pen from its own legend (extract_chem_page, at the
+end of the layout-A section); layout B's is not read.
 
 Both layouts return chart geometry in PAGE units (info["geom"]) and each
 channel's axis read at the plot-frame edges (channel["axis_frame"]), so the
@@ -60,6 +59,7 @@ import re
 import fitz
 import numpy as np
 
+import aliases
 import auto_raster as ar
 import curve_trace as ct
 from step1 import _frame_bbox, _page_geom
@@ -226,6 +226,39 @@ def page_meta(page, text=None):
         meta["wa"] = m.group(1)
         meta["uwi"] = m.group(2)
     return meta
+
+
+def sheet_after_chart(doc):
+    """Each layout-A chart page's own STAGE INFORMATION sheet -> {chart page
+    (1-based): that sheet's number as trican2 numbers sheets}.
+
+    The sheet carries no stage number, so trican2 numbers sheets 1, 2, 3 in
+    document order, and a join on THAT number is only right where the book
+    prints every stage from 1 up, once, in order. 19 of the 200 layout-A
+    books on hand do not: 00266 jumps ahead in its stage numbers after its
+    third chart, so every stage after the jump was joined to another
+    stage's sheet and the last of them to none, and exported with no date;
+    others print a section out of order (00284), skip stages (00005),
+    print a stage late (00041) or print one number twice (00057).
+
+    What does hold on every one of them is the page order: a chart page,
+    then its sheet. So the sheet is the next one printed after the chart,
+    before any other chart page; a chart with no sheet before the next
+    chart has none here. The number returned is trican2's own (the
+    sheet's place among the document's sheets), so it keys straight into
+    trican2.stage_clock."""
+    import trican2
+    out, chart, n = {}, None, 0
+    for pno in range(len(doc)):
+        page = doc[pno]
+        if trican2.detect(page):
+            n += 1
+            if chart is not None:
+                out[chart] = n
+            chart = None
+        elif MAIN_TITLE in page.get_text().upper():
+            chart = pno + 1
+    return out
 
 
 # ---------------------------------------------------------------- masks
@@ -819,6 +852,221 @@ def _deduce_under(traced, notes, pairs=_UNDER_PAIRS, labels=None):
     return out
 
 
+# A ROUNDED TOP ON A STEEP CLIMB is the other shape the spike guard takes for
+# contamination. 00015 p35 (Carmine, #104 "gaps in data for TR Pressure"):
+# both pressures climb hard, round over, and drop straight down a minute
+# later. The rounded tops are pen-thin — two to four rows a
+# column — and sit 50-60 rows above a 31-column median the climb has not yet
+# pulled up, so curve_positions blanked them: six columns of BH Pressure and
+# eight of Surface, which the export left as a hole across both peaks —
+# neither peak was read at all.
+#
+# What the guard is for — a column whose only ink is a stray, a legend
+# swatch or another curve's fringe — is ink APART from the curve. These
+# columns are the curve: their ink runs as one 8-connected chain, one run per
+# column, from the run the trace was read at in the column before the gap
+# to the column after it. So a blanked stretch is read again when that chain
+# holds on BOTH sides, where "the other side" is the run the trace was read
+# at there, or a tall run (a stroke falling or climbing away, taller than
+# the guard's SPIKE_RUN) — 00015 p35's tops end on the vertical drop, which
+# the tracer reads at its foot. Any column offering two runs to continue
+# into, or none, ends the chain and the stretch stays blank.
+#
+# A chain held on ONE side is read only when it is also a level line (see
+# _level). 00138 p49 (#779) ends its stage with both pressures falling,
+# running on for seven columns at the new level, and stepping back up in the
+# frame's last column: that column is read, so the seven are not a tail at
+# the end of the trace but a stretch inside it — and the fall into them is
+# drawn too pale for the mask, so nothing chains them to the left. They
+# chain to the right, run for run, and lie within a row of each other. A
+# one-sided chain is read as far as it holds, so Surface Pressure's, whose
+# first column there is the pale fall itself, is read from the second on.
+REJOIN_MAX = 30           # columns: the longest stretch re-read this way
+
+
+def _rejoin_notches(sub, py):
+    """Re-read the inked columns curve_positions blanked where their ink
+    chains, run to touching run, between the trace on both sides (in
+    place). -> columns read."""
+    n = len(py)
+    occ = sub.any(axis=0)
+
+    def runs(c):
+        ys = np.flatnonzero(sub[:, c])
+        return [(int(r[0]), int(r[-1])) for r in
+                np.split(ys, np.flatnonzero(np.diff(ys) > 1) + 1)] if len(ys) else []
+
+    def touch(a, b):
+        return a[0] <= b[1] + 1 and b[0] <= a[1] + 1
+
+    def anchors(c):
+        """The runs of column c the chain may attach to."""
+        here = float(py[c])
+        return [r for r in runs(c)
+                if r[0] - 0.5 <= here <= r[1] + 0.5
+                or r[1] - r[0] + 1 > ar.SPIKE_RUN]
+
+    def chain(cols, ends):
+        """One run per column, each touching the last, as far as it goes
+        before it forks or breaks."""
+        out = []
+        for c in cols:
+            nxt = [r for r in runs(c) if any(touch(r, e) for e in ends)]
+            if len(nxt) != 1:
+                break
+            out.append(nxt[0])
+            ends = nxt
+        return out
+
+    got, i = 0, 0
+    while i < n:
+        if np.isfinite(py[i]) or not occ[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and not np.isfinite(py[j]) and occ[j]:
+            j += 1
+        if j - i > REJOIN_MAX:
+            i = j
+            continue
+        left = i > 0 and np.isfinite(py[i - 1])
+        right = j < n and np.isfinite(py[j])
+        read = {}
+        if left:
+            fw = chain(range(i, j), anchors(i - 1))
+            if len(fw) == j - i and right and \
+                    any(touch(fw[-1], r) for r in anchors(j)):
+                read = dict(zip(range(i, j), fw))   # held on both sides
+            elif _level(fw):
+                read = dict(zip(range(i, i + len(fw)), fw))
+        if right:
+            bw = chain(range(j - 1, i - 1, -1), anchors(j))
+            if _level(bw):
+                for c, r in zip(range(j - 1, j - 1 - len(bw), -1), bw):
+                    read.setdefault(c, r)
+        for c, r in read.items():
+            py[c] = (r[0] + r[1]) / 2.0
+        got += len(read)
+        i = j
+    return got
+
+
+def _level(chain):
+    """A chain held on ONE side only is read when it is a line: at least
+    EDGE_TAIL_MIN columns, each within EDGE_TAIL_STEP rows of the next."""
+    mid = [(r[0] + r[1]) / 2.0 for r in chain]
+    return len(mid) >= EDGE_TAIL_MIN and \
+        float(np.abs(np.diff(mid)).max()) <= EDGE_TAIL_STEP
+
+
+# THE LAST FEW COLUMNS OF A CURVE, after it falls at shutdown, are exactly
+# what curve_positions' spike guard is built to drop: a short stretch of
+# pen-thin ink far from a 31-column median. Mid-chart a step down moves that
+# median within half a window, but at the end of the curve there is no
+# second half — the window is cut off by the end of the ink, the plateau
+# before the fall holds the majority, and the tail is blanked as a notch.
+#
+#   00056 p77 (layout A, Carmine #679 "still truncating at the end of a
+#   stage/chart right hand side by a small amount"): BH Pressure, Surface
+#   Pressure and WH Rate all fall on the last gridline and run on at their
+#   new level for seven columns to the frame; all seven were dropped on all
+#   three, and the export ended at the top of the fall, short of the frame.
+#   01697 p82 (layout B, #725 "just not getting the last few points of the
+#   TR pressure"): Mainline falls to a third of its plateau under the WH
+#   Slurry Rate's own fall and runs on for six columns; same six columns,
+#   same guard.
+#
+# So once the trace is made, look past its last reading. If the mask's own
+# ink carries on from there without a break to the END OF THAT MASK'S INK —
+# so it is this curve's ending and nothing else's — and finishes on a level
+# (its last EDGE_TAIL_MIN columns within EDGE_TAIL_STEP rows of each other),
+# those columns are read: each at the middle of the run nearest the column
+# before, the fall included. Both ends of the trace are asked the same
+# question. A stretch wider than EDGE_TAIL_MAX columns is not a tail the
+# window could have hidden, and is left to the tracer.
+EDGE_TAIL_MIN = 3         # columns of level ink the tail must end on
+EDGE_TAIL_STEP = 3        # rows between neighbouring columns of that level
+EDGE_TAIL_MAX = 15        # columns: half the tracer's 31-column window
+EDGE_TAIL_GAP = 2         # inkless columns allowed between trace and tail
+
+
+def _edge_tail(sub, py):
+    """Read the short tail a curve ends (or starts) on past its last (first)
+    reading, when the spike guard blanked it (in place). -> columns read."""
+    n = sub.shape[1]
+    fin = np.flatnonzero(np.isfinite(py))
+    if not len(fin):
+        return 0
+    occ = sub.any(axis=0)
+    lit = np.flatnonzero(occ)
+    got = 0
+    for edge, step, ink_end in ((int(fin[-1]), 1, int(lit[-1])),
+                                (int(fin[0]), -1, int(lit[0]))):
+        if (ink_end - edge) * step <= 0:
+            continue                                    # nothing past the trace
+        cols = list(range(edge + step, ink_end + step, step))
+        if len(cols) > EDGE_TAIL_MAX + EDGE_TAIL_GAP:
+            continue
+        # the ink must run on from the trace: a gap only right at the start,
+        # where the fall can lie under another curve
+        empty = [c for c in cols if not occ[c]]
+        if empty and (len(empty) > EDGE_TAIL_GAP
+                      or any(abs(c - edge) > EDGE_TAIL_GAP for c in empty)):
+            continue
+        last = float(py[edge])
+        rows = {}
+        for c in cols:
+            if not occ[c]:
+                continue
+            ys = np.flatnonzero(sub[:, c])
+            runs = np.split(ys, np.flatnonzero(np.diff(ys) > 1) + 1)
+            run = min(runs, key=lambda r: min(abs(r[0] - last),
+                                              abs(r[-1] - last)))
+            last = float(np.median(run))
+            rows[c] = last
+        level = [rows[c] for c in cols[-EDGE_TAIL_MIN:] if c in rows]
+        if len(level) < EDGE_TAIL_MIN or \
+                np.abs(np.diff(level)).max() > EDGE_TAIL_STEP:
+            continue
+        for c, r in rows.items():
+            if not np.isfinite(py[c]):
+                py[c] = r
+                got += 1
+    return got
+
+
+def _frame_floor(img, box):
+    """The row of the plot frame's bottom RULE, which is where both value
+    axes read zero -> row; the box's own bottom where no rule is found.
+
+    Not the box's bottom: on this render the frame's side rules run on past
+    the bottom rule as elapsed-time ticks, and _frame_bbox ends the box
+    where THEY end — row 423 for a rule on row 419 on the 977 px stage
+    render (00047 p56), 626 for 620 on the 1265 px whole-job one. The page
+    prints its zero tick on the rule (and the pens resting at zero on it),
+    so an axis anchored on the box's bottom put zero four rows under the
+    ink and every reading of the chart about 1.4% of full scale high near
+    zero: WH and DH Prop Conc at rest never read zero on #50, #104 and #581
+    (00047 p56, 00015 p35, 00016 p46).
+
+    The rule is a row dark right across the frame. A dark pen lying at zero
+    darkens the row under it too (the pen is two pixels and straddles the
+    rule), so of the lowest run of such rows the TOP one is the rule. A
+    scanned page's frame (scan_frames) already ends on its rule, and comes
+    back as it went in."""
+    x0, y0, x1, y1 = box
+    a = np.asarray(img)
+    y1 = min(y1, a.shape[0] - 1)
+    dark = (a[y0 + 1:y1 + 1, x0:x1 + 1].astype(int).sum(axis=2) < 400).mean(axis=1)
+    rows = np.flatnonzero(dark >= 0.9) + y0 + 1
+    if not len(rows):
+        return y1
+    floor = int(rows[-1])
+    while floor - 1 in rows:
+        floor -= 1
+    return floor
+
+
 def extract_image(img, sample_sec=1.0, box=None):
     """-> (samples, channels, info) for one main Trican chart image.
     `box` gives the plot frame when the caller already knows it (a scanned
@@ -846,6 +1094,16 @@ def extract_image(img, sample_sec=1.0, box=None):
         raise ValueError(f"trican: implausible duration {n}s")
     clock = clock_axis(img, x0, x1, y0, tb)
 
+    # From here on y1 is the frame's bottom RULE, the row both value axes
+    # read zero on, and no longer the box's bottom, which on this render is
+    # the end of the side rules' tick marks four rows under it (see
+    # _frame_floor). The elapsed-time strip above was read under the box,
+    # under those ticks, as it always was. The mask crops below end one row
+    # under the rule again too, which puts curve_trace.fill_under's "at the
+    # floor" band (2% of the crop, from its bottom) back on the axis: with
+    # four blank rows under the rule it reached 0.6% of the axis, and WH
+    # Prop Conc at rest under DH Prop Conc through the pad was left blank.
+    y1 = _frame_floor(img, box)
     rows = grid_rows(img, x0, x1, y0, y1)
     press = _axis_fit(_ocr_column(img, 0, x0 - 1, y0, y1, "left"),
                       rows, y0, y1)
@@ -878,7 +1136,10 @@ def extract_image(img, sample_sec=1.0, box=None):
             continue
         y_end = min(y1 + 2, mask.shape[0])
         sub = mask[y0 + 1:y_end, x0 + 1:x1]
-        traced[key] = (sub, ar.curve_positions(sub))
+        py = ar.curve_positions(sub)
+        _rejoin_notches(sub, py)
+        _edge_tail(sub, py)
+        traced[key] = (sub, py)
     # The page paints the series in legend order, each over the ones before
     # it, so a curve that coincides with a later one is hidden under it. WH
     # Conc under DH Conc was the first pair (#642); 00026 p84 (#646) has
@@ -959,8 +1220,14 @@ def extract_image(img, sample_sec=1.0, box=None):
     # t0_seconds is the chart's own elapsed-time origin, kept because these
     # per-stage windows are cut out of ONE job-long clock: stage 5 starts at
     # 415 min, not at 0, and the exported samples restart at 0.
-    info = {"plot": box, "t0_seconds": float(t_start), "duration_s": int(n),
+    # the plot's bottom is the rule (y1 above), so the page geometry's v1 and
+    # every channel's axis_frame quote the same row and the ghost lines up
+    info = {"plot": (x0, y0, x1, y1), "t0_seconds": float(t_start),
+            "duration_s": int(n),
             "notes": notes, "press_scale": press_scale,
+            # the elapsed axis as read (seconds = ta + tb * column), so the
+            # chemical chart under this one can be put on the same clock
+            "time_cal": (float(ta), float(tb)),
             # the chart's own wall clock at sample 0, from the Clock Time
             # strip above the frame; None when that strip could not be read
             "clock_s": None if clock is None else clock[0],
@@ -1149,6 +1416,567 @@ def extract_page(page, sample_sec=1.0, text=None):
                          f"{info['duration_s']}s")
     _attach_geom(page, im, img, info)
     return meta, samples, channels, info
+
+
+# ------------------------------------------ layout A: the chemical chart
+#
+# Under every stage's treatment chart a layout-A page prints a second render
+# of the same size, "CHEMICAL CONCENTRATIONS", and it was never read: the
+# additive pens a tester flagged missing on eight books (Carmine, #50, #104,
+# #581, #679, #680, #777, #778, #779) are all on it. It is the treatment
+# chart's twin: the same frame, the same Clock Time strip above it and the
+# same Elapsed Time strip below it, over the same minutes. What differs:
+#
+#   * one value axis, on the left, titled "Chemical Conc." with its unit in
+#     brackets (often 0..1 or 0..5, but auto-scaled — 00041 p91 prints
+#     0, 0.328, ... 1.64 — so it is read, never snapped to a round number);
+#   * the pens are the job's own additives, two to three a book, each a
+#     colour of its own, and the legend above the plot is the only place
+#     they are named: a short rule in the pen's colour, then the name.
+#     Black is one of the colours on every book seen, so the frame and the
+#     legend's own text share a pen's ink.
+#
+# So the legend is read first (chem_legend), each pen traced in its own
+# colour (_chem_masks), the value axis fitted like the treatment chart's
+# and anchored on the frame, and the elapsed axis read exactly as the
+# treatment chart's is — and where it lands where the treatment chart's
+# does, which on this template it always should, the chemical pens take the
+# treatment chart's clock outright, so the two charts of a page export on
+# one grid.
+#
+# The plot frame's bottom RULE is the zero row here as on the treatment
+# chart (_frame_floor), not the bottom of _frame_bbox's box: the side rules
+# run four pixels past the rule as tick marks, and a chemical pen resting at
+# zero would read a few hundredths of the axis above it.
+
+CHEM_SWATCH_MIN = 15       # px: a legend rule is at least this long ...
+CHEM_SWATCH_MAX = 0.2      # ... and at most this share of the image width
+CHEM_SWATCH_TOL = 24       # a rule is one colour: no channel moves further
+# Two pens closer than this (RGB distance) cannot be told apart pixel by
+# pixel once the renderer has blended them into the white page; nor can a
+# pen this close to the page or to the grid's grey (and see _too_close for
+# the same hue lighter or darker). On the books seen the pens are black,
+# cyan, red and a dark green; the nearest two are black and the green, 128
+# apart, and the nearest pen to the grid is black, 365.
+CHEM_PEN_NEAR = 80.0
+CHEM_TOP_RANGE = (0.05, 1000.0)    # what the value axis's top can be
+CHEM_ALPHA = 0.35          # a pen's ink is at least this far from white to it
+CHEM_RESID = 20.0          # ... and this close to a mixture of pen, page and black
+CHEM_OCCLUDE = 10          # rows of another pen's ink that can break a stroke
+_PAGE_RGB = (255.0, 255.0, 255.0)
+_GRID_RGB = (211.0, 211.0, 211.0)
+
+
+def _chem_image(page):
+    """The CHEMICAL CONCENTRATIONS image on this page -> image tuple, or
+    None. Chosen by its printed title, like _main_image, and never the
+    treatment chart's own image."""
+    hits = page.search_for(CHEM_TITLE)
+    if not hits:
+        return None
+    try:
+        main = _main_image(page)
+    except ValueError:
+        return None
+    ty = min(h.y0 for h in hits)
+    cands = []
+    for im in page.get_images(full=True):
+        if im[0] == main[0] or im[2] < 700 or im[3] < 400:
+            continue
+        try:
+            rs = page.get_image_rects(im[0])
+        except Exception:
+            rs = []
+        if rs and rs[0].y0 >= ty - 4:
+            cands.append((rs[0].y0, im))
+    if not cands:
+        return None
+    return min(cands, key=lambda c: c[0])[1]
+
+
+def _chem_swatches(img, box):
+    """The legend's rules above the plot -> [{"rgb", "x": (from, to), "y"}].
+
+    A rule is a run of one colour CHEM_SWATCH_MIN px or longer, one to
+    three rows thick, with page above and below it: a line of text has ink
+    over and under any run in it, and its glyphs are never this long. The
+    frame's top rule is excluded by stopping short of it, and a rule's
+    colour is its own (median) ink — black included."""
+    x0, y0, x1, y1 = box
+    a = np.asarray(img).astype(int)
+    reg = a[:max(0, y0 - 2)]
+    H, W = reg.shape[:2]
+    if H < 6:
+        return []
+    longest = max(CHEM_SWATCH_MIN, int(CHEM_SWATCH_MAX * W))
+    runs = []
+    for y in range(H):
+        row = reg[y]
+        ink = row.min(axis=1) < 235
+        xs = np.flatnonzero(ink)
+        if len(xs) < CHEM_SWATCH_MIN:
+            continue
+        x = int(xs[0])
+        while x < W:
+            if not ink[x]:
+                x += 1
+                continue
+            c = row[x]
+            e = x
+            while e + 1 < W and ink[e + 1] and \
+                    np.abs(row[e + 1] - c).max() <= CHEM_SWATCH_TOL:
+                e += 1
+            if CHEM_SWATCH_MIN <= e - x + 1 <= longest:
+                runs.append([y, y, x, e])
+            x = e + 1
+    ents = []
+    for r in runs:
+        for e in ents:
+            if abs(e[2] - r[2]) <= 2 and abs(e[3] - r[3]) <= 2 \
+                    and r[0] - e[1] <= 1:
+                e[1] = r[0]
+                break
+        else:
+            ents.append(list(r))
+    out = []
+    for ya, yb, xa, xb in ents:
+        if yb - ya > 2:
+            continue
+        m0, m1 = xa + (xb - xa) // 4, xb - (xb - xa) // 4 + 1
+        above = reg[max(0, ya - 2), m0:m1].min(axis=1) < 200
+        below = reg[min(H - 1, yb + 2), m0:m1].min(axis=1) < 200
+        if above.mean() > 0.2 or below.mean() > 0.2:
+            continue
+        rgb = np.median(reg[ya:yb + 1, xa:xb + 1].reshape(-1, 3), axis=0)
+        out.append({"rgb": tuple(int(v) for v in rgb), "x": (int(xa), int(xb)),
+                    "y": (ya + yb) / 2.0})
+    # reading order: column by column, top to bottom
+    cols = []
+    for e in sorted(out, key=lambda e: e["x"][0]):
+        if not cols or e["x"][0] - cols[-1] > 8:
+            cols.append(e["x"][0])
+        e["col"] = len(cols) - 1
+    return sorted(out, key=lambda e: (e["col"], e["y"]))
+
+
+def _ocr_text(crop, scale=4):
+    from PIL import Image
+    pil = Image.fromarray(np.pad(np.asarray(crop).astype(np.uint8), 8,
+                                 constant_values=255))
+    pil = pil.resize((pil.width * scale, pil.height * scale), Image.LANCZOS)
+    try:
+        return ar.ocr_line(np.array(pil), psm=7)
+    except Exception:                            # pragma: no cover - OCR
+        return ""
+
+
+def _chem_entry_text(img, e, ents):
+    """OCR the name printed after one legend rule -> text ('' if none).
+
+    The name runs from just past the rule to the next column's rule, and
+    stops at the first wide stretch of page — the legend sits on its own,
+    but a long blank keeps a stray mark further along out of the name."""
+    a = np.asarray(img).astype(int)
+    yc = int(round(e["y"]))
+    xa = e["x"][1] + 4
+    right = [o["x"][0] for o in ents
+             if o is not e and o["x"][0] > e["x"][1] and abs(o["y"] - e["y"]) < 8]
+    xb = (min(right) - 8) if right else a.shape[1]
+    if xb - xa < 6:
+        return ""
+    crop = a[max(0, yc - 10):yc + 11, xa:xb].min(axis=2)
+    ink = np.flatnonzero((crop < 160).any(axis=0))
+    if not len(ink):
+        return ""
+    g = np.split(ink, np.flatnonzero(np.diff(ink) > 25) + 1)[0]
+    if g[0] > 12:                    # nothing printed right after the rule
+        return ""
+    crop = crop[:, max(0, g[0] - 3):g[-1] + 4]
+    rows = np.flatnonzero((crop < 160).any(axis=1))
+    crop = crop[max(0, rows[0] - 3):rows[-1] + 4]
+    return _ocr_text(crop)
+
+
+_CHEM_UNIT = re.compile(r"[({]\s*([^)}]*?)\s*[)}]?\s*$")
+
+
+def _chem_units(raw):
+    """A printed unit, OCR'd -> 'L/m3', 'kg/m3', 'L/m3 or kg/m3' or ''.
+    The superscript three comes back as '?', '*', '^' or a quote."""
+    s = re.sub(r"\s+", "", str(raw or "").lower())
+    s = s.replace("lim", "l/m").replace("|", "/").replace("\\", "/")
+    got = []
+    for m in re.finditer(r"(kg|l)/m(in)?", s):
+        u = ("L/min" if m.group(2) else "L/m3") if m.group(1) == "l" else "kg/m3"
+        if u not in got:
+            got.append(u)
+    return " or ".join(got)
+
+
+def _chem_name(text):
+    """A legend line -> (name as printed, unit or ''), or None when no name
+    reads. The name is kept as the legend prints it — only OCR speckle at
+    either end goes — and a bracketed unit after it is split off."""
+    text = " ".join(str(text or "").split())
+    unit = ""
+    m = _CHEM_UNIT.search(text)
+    if m and _chem_units(m.group(1)):
+        unit = _chem_units(m.group(1))
+        text = text[:m.start()]
+    name = re.sub(r"[^A-Za-z0-9 .,\-#@/+&%()]", "", text)
+    name = " ".join(name.split()).strip(" .,-")
+    if len(re.findall(r"[A-Za-z0-9]", name)) < 2 or not re.search(r"[A-Za-z]", name):
+        return None
+    return name, unit
+
+
+def _chem_axis_unit(img, box, floor):
+    """The unit in the rotated value-axis title ("Chemical Conc. (l/m3)")
+    -> as _chem_units, or ''. The title is the ink left of the tick
+    labels, which are the column of ink nearest the frame."""
+    x0, y0, _x1, _y1 = box
+    a = np.asarray(img).astype(int)
+    strip = a[y0:floor + 1, :max(0, x0 - 2)]
+    if strip.size == 0:
+        return ""
+    dark = strip.min(axis=2) < 160
+    cols = np.flatnonzero(dark.any(axis=0))
+    if not len(cols):
+        return ""
+    groups = np.split(cols, np.flatnonzero(np.diff(cols) > 4) + 1)
+    if len(groups) < 2:
+        return ""
+    xa, xb = int(groups[0][0]), int(groups[-2][-1])
+    crop = strip[:, max(0, xa - 3):xb + 4].min(axis=2)
+    rows = np.flatnonzero((crop < 160).any(axis=1))
+    if not len(rows):
+        return ""
+    crop = crop[max(0, rows[0] - 3):rows[-1] + 4]
+    from PIL import Image
+    pil = Image.fromarray(np.pad(crop.astype(np.uint8), 8, constant_values=255))
+    pil = pil.rotate(-90, expand=True)
+    pil = pil.resize((pil.width * 3, pil.height * 3), Image.LANCZOS)
+    try:
+        text = ar.ocr_line(np.array(pil), psm=6)
+    except Exception:                            # pragma: no cover - OCR
+        return ""
+    m = re.search(r"[({]([^)}]*)[)}]?", text)
+    return _chem_units(m.group(1)) if m else ""
+
+
+def chem_legend(img, box):
+    """The chemical chart's legend -> [{"rgb", "name", "unit", "text"}] in
+    legend order; "name" is None for an entry whose text did not read."""
+    ents = _chem_swatches(img, box)
+    out = []
+    for e in ents:
+        text = _chem_entry_text(img, e, ents)
+        nu = _chem_name(text)
+        out.append({"rgb": e["rgb"], "text": text,
+                    "name": nu[0] if nu else None,
+                    "unit": nu[1] if nu else ""})
+    return out
+
+
+def _neutral(p):
+    p = np.asarray(p, float)
+    return p.max() - p.min() < 40
+
+
+def _pen_fit(px, p):
+    """How a pixel is made of pen `p` -> (pen share, residual), per pixel.
+
+    The page is a render, so a pen's ink is its colour laid over white at
+    full strength in the stroke's core and at part strength at its edges,
+    and where it runs along the frame or under the black pen, part black as
+    well: px = s * pen + w * white (+ the rest black). The pen's share `s`
+    and how far the pixel lies from every such mixture are fitted by least
+    squares. A black or grey pen mixes only along the grey axis, so for it
+    the share is how dark the pixel is and the residual its colour."""
+    p = np.asarray(p, np.float32)
+    if _neutral(p):
+        m = px.mean(axis=-1)
+        share = 1.0 - m / 255.0
+        res = np.sqrt(((px - m[..., None]) ** 2).sum(axis=-1))
+        return share, res
+    w = np.asarray(_PAGE_RGB, np.float32)
+    a11, a12, a22 = float(p @ p), float(p @ w), float(w @ w)
+    det = a11 * a22 - a12 * a12
+    b1, b2 = px @ p, px @ w
+    s = (a22 * b1 - a12 * b2) / det
+    t = (a11 * b2 - a12 * b1) / det
+    # a negative share is a pixel off the mixture's edge: fit the edge
+    neg_t = t < 0
+    s = np.where(neg_t, b1 / a11, s)
+    t = np.where(neg_t, 0.0, t)
+    neg_s = s < 0
+    t = np.where(neg_s, np.maximum(b2 / a22, 0.0), t)
+    s = np.maximum(s, 0.0)
+    fit = s[..., None] * p + t[..., None] * w
+    return s, np.sqrt(((px - fit) ** 2).sum(axis=-1))
+
+
+def _too_close(pens):
+    """Legend colours -> the indices of the pens that cannot be told apart:
+    from each other, or from the page or the grid behind them.
+
+    Two pens are one to the eye of _pen_fit when either is a mixture of the
+    other with white and black — the same hue, lighter or darker (two greys,
+    or a green and a dark green) — or when they are simply near. A pen that
+    is grey but not near-black is the grid's own colour."""
+    bad = set()
+    P = [np.asarray(p, np.float32) for p in pens]
+    for i, p in enumerate(P):
+        if min(np.linalg.norm(p - np.asarray(_PAGE_RGB)),
+               np.linalg.norm(p - np.asarray(_GRID_RGB))) < CHEM_PEN_NEAR:
+            bad.add(i)
+        if _neutral(p) and p.mean() > 90:
+            bad.add(i)
+        for j in range(i + 1, len(P)):
+            q = P[j]
+            # (black and white are a mixture of every colour, so the hue
+            # test is between two coloured pens only)
+            hued = not _neutral(p) and not _neutral(q)
+            same = (_neutral(p) and _neutral(q)) or \
+                np.linalg.norm(p - q) < CHEM_PEN_NEAR or \
+                (hued and min(float(_pen_fit(q[None], p)[1][0]),
+                              float(_pen_fit(p[None], q)[1][0])) < CHEM_RESID)
+            if same:
+                bad.update((i, j))
+    return bad
+
+
+def _chem_masks(img, box, floor, pens):
+    """Each legend colour's ink inside the plot -> [mask], one per pen.
+
+    A pixel is a pen's when it is a mixture of that pen with the page (and
+    black — see _pen_fit) within CHEM_RESID, holding at least CHEM_ALPHA of
+    the pen: a near-vertical stroke, a spike, is drawn at about half
+    strength in each of the two columns it straddles, which is why the bar
+    is no higher. Where two pens claim a pixel the one it fits better takes
+    it. Nothing else is anyone's: the grid's grey is 17% black, and a blend
+    of two pens fits neither.
+
+    The frame's rules are nobody's ink — they are black, and so is a pen on
+    every book seen. One row under the bottom rule is kept: a pen at zero
+    straddles the rule and only that row shows it.
+
+    A pen's stroke in one column is one unbroken stretch — the pen moved
+    through it — so a break in it that another pen's ink fills, up to
+    CHEM_OCCLUDE rows, is that pen painted across it and is closed."""
+    x0, y0, x1, _y1 = box
+    a = np.asarray(img).astype(np.float32)
+    H, W = a.shape[:2]
+    ya, yb = y0, min(H, floor + 2)
+    reg = a[ya:yb, x0:x1 + 1]
+    owner = np.full(reg.shape[:2], -1, int)
+    best = np.full(reg.shape[:2], np.inf, np.float32)
+    for k, p in enumerate(pens):
+        share, res = _pen_fit(reg, p)
+        ok = (share >= CHEM_ALPHA) & (res <= CHEM_RESID) & (res < best)
+        owner[ok] = k
+        best[ok] = res[ok]
+    owner[0, :] = -1                              # top rule
+    owner[floor - ya, :] = -1                     # bottom rule
+    owner[:, 0] = -1                              # side rules
+    owner[:, -1] = -1
+    inked = owner >= 0
+    masks = []
+    for k in range(len(pens)):
+        own = owner == k
+        other = inked & ~own
+        for c in np.flatnonzero(own.any(axis=0)):
+            rows = np.flatnonzero(own[:, c])
+            for r0, r1 in zip(rows[:-1], rows[1:]):
+                if 1 < r1 - r0 <= CHEM_OCCLUDE + 1 and other[r0 + 1:r1, c].all():
+                    own[r0 + 1:r1, c] = True
+        m = np.zeros((H, W), bool)
+        m[ya:yb, x0:x1 + 1] = own
+        masks.append(m)
+    return masks
+
+
+def _pair_under(traced, a, b):
+    """(hidden, cover) for two pens: legend order (b painted over a) unless
+    the pixels say clearly that a is painted over b — see _conc_under."""
+    def blanks(x, y):
+        ix = traced[x][0].any(axis=0)
+        iy = traced[y][0].any(axis=0)
+        if not ix.any():
+            return 0
+        lo = int(np.argmax(ix))
+        hi = int(len(ix) - np.argmax(ix[::-1]))
+        return int((~ix[lo:hi] & iy[lo:hi]).sum())
+    na, nb = blanks(a, b), blanks(b, a)
+    if nb > na * 2 and nb >= 20:
+        return (b, a)
+    return (a, b)
+
+
+def extract_chem_image(img, samples, ref, box=None):
+    """-> (channels, info) for one CHEMICAL CONCENTRATIONS image, on the
+    sample grid of the treatment chart above it; None where its legend
+    names no pen (an empty chart prints none).
+
+    `ref` is that treatment chart's info (its plot box, t0_seconds and
+    time_cal). Raises ValueError where the legend reads but the chart
+    cannot be calibrated."""
+    img = np.asarray(img).astype(int)
+    if box is None:
+        box = _frame_bbox(img)
+    if box is None:
+        raise ValueError("no plot frame")
+    x0, y0, x1, y1 = box
+    if x1 - x0 < 300 or y1 - y0 < 120:
+        raise ValueError("frame too small")
+    floor = _frame_floor(img, box)
+    legend = chem_legend(img, box)
+    if not any(e["name"] for e in legend):
+        return None
+    notes = []
+
+    # -- time: the treatment chart's axis, wherever the two share a frame.
+    # The page prints them on one frame over the same minutes, and read
+    # separately (time_axis on each) their elapsed axes agreed to within a
+    # pixel and a half at both edges on all 282 chemical charts of the
+    # eleven layout-A books on hand, so the treatment chart's reading is
+    # taken as it is — the chemical pens land on its sample grid, and the
+    # page's labels are not OCR'd a second time.
+    rta, rtb = ref["time_cal"]
+    t_start = float(ref["t0_seconds"])
+    rbox = ref.get("plot") or (None,) * 4
+    if rbox[0] == x0 and rbox[2] == x1:
+        ta, tb = rta, rtb
+    else:
+        mcal = time_axis(img, x0, x1, y1)
+        if mcal is None:
+            raise ValueError("elapsed time axis unreadable")
+        ta, tb = mcal[0] * 60.0, mcal[1] * 60.0
+        notes.append("framed apart from the treatment chart above it; timed "
+                     "from its own elapsed axis, on the same job clock")
+
+    # -- value axis: left only, anchored on the frame's top and bottom rules
+    rows = grid_rows(img, x0, x1, y0, floor)
+    fit = _axis_fit(_ocr_column(img, 0, x0 - 1, y0, floor, "left"),
+                    rows, y0, floor)
+    fit = _plausible(fit, y0, floor, CHEM_TOP_RANGE)
+    if fit is None:
+        raise ValueError("value axis unreadable")
+    a, b, ntick = fit
+
+    # -- pens: traced in their own colours, the inseparable ones left out
+    pens = [e["rgb"] for e in legend]
+    close = _too_close(pens)
+    masks = _chem_masks(img, box, floor, pens)
+    axis_unit = None
+    labels, traced, order = {}, {}, []
+    seen = set()
+    for k, e in enumerate(legend):
+        hexc = "#%02x%02x%02x" % e["rgb"]
+        if not e["name"]:
+            notes.append(f"legend entry {k + 1} (pen {hexc}) did not read; "
+                         f"that pen is left out")
+            continue
+        if aliases.canon(e["name"]):
+            notes.append(f"{e['name']}: a treatment channel's name in the "
+                         f"chemical legend; left out")
+            continue
+        if k in close:
+            continue
+        name = e["name"]
+        while name in seen:
+            name += " (2)"
+        seen.add(name)
+        key = f"chem{k}"
+        labels[key] = name
+        sub = masks[k][y0 + 1:floor + 2, x0 + 1:x1]
+        py = ar.curve_positions(sub)
+        _rejoin_notches(sub, py)
+        _edge_tail(sub, py)
+        traced[key] = (sub, py)
+        order.append((key, k, e))
+    if close:
+        names = [legend[k]["name"] or f"entry {k + 1}" for k in sorted(close)]
+        rgbs = ", ".join("#%02x%02x%02x" % legend[k]["rgb"] for k in sorted(close))
+        notes.append(f"{' and '.join(names)}: drawn in colours too close to "
+                     f"tell apart ({rgbs}), so not read rather than guessed")
+    keys = [k for k, _i, _e in order]
+    pairs = []
+    for hi in range(len(keys) - 2, -1, -1):        # the last painted first
+        for ci in range(hi + 1, len(keys)):
+            pairs.append(_pair_under(traced, keys[hi], keys[ci]))
+    deduced_cols = _deduce_under(traced, notes, pairs=pairs, labels=labels) \
+        if len(keys) > 1 else {}
+
+    channels = []
+    for key, k, e in order:
+        sub, py_rel = traced[key]
+        cov = float(sub.any(axis=0).mean())
+        if cov < 0.05:
+            notes.append(f"{labels[key]}: no ink of its own on the plot")
+            continue
+        py = np.minimum(py_rel + y0 + 1, float(floor))
+        vals = a + b * py
+        if np.isfinite(vals).sum() < 30:
+            continue
+        n_cols = sub.shape[1]
+        t_cols = (ta + tb * (np.arange(n_cols) + x0 + 1)) - t_start
+        v = ct.resample(samples, t_cols, vals)
+        unit = e["unit"]
+        if not unit:
+            if axis_unit is None:
+                axis_unit = _chem_axis_unit(img, box, floor)
+            unit = axis_unit
+        chan = {"key": key, "label": labels[key], "unit": unit,
+                "color": "#%02x%02x%02x" % e["rgb"], "values": v,
+                "ticks": ntick, "coverage": cov,
+                "axis_frame": (float(a + b * y0), float(a + b * floor))}
+        cols = deduced_cols.get(key)
+        if cols:
+            flag = np.zeros(n_cols, dtype=float)
+            flag[np.fromiter(sorted(cols), dtype=int)] = 1.0
+            chan["deduced"] = np.nan_to_num(
+                ct.resample(samples, t_cols, flag)) >= 0.5
+        channels.append(chan)
+    info = {"plot": (x0, y0, x1, floor), "notes": notes,
+            "time_cal": (float(ta), float(tb)), "t0_seconds": t_start,
+            "chem_axis": (float(a + b * floor), float(a + b * y0)),
+            "legend": [(e["name"], e["rgb"]) for e in legend]}
+    return channels, info
+
+
+def extract_chem_page(page, ref, samples):
+    """A layout-A stage page's CHEMICAL CONCENTRATIONS chart -> (channels,
+    info) on the treatment chart's sample grid, or None where the page has
+    no such chart or its legend names no pen. `ref` is the treatment
+    chart's info from extract_page."""
+    im = _chem_image(page)
+    if im is None:
+        return None
+    img = _pixmap(page.parent, im)
+    got = extract_chem_image(img, samples, ref)
+    if got is None:
+        return None
+    channels, info = got
+    x0, y0, x1, floor = info["plot"]
+    ta, tb = info["time_cal"]
+    try:
+        r = page.get_image_rects(im[0])[0]
+    except Exception:
+        r = None
+    if r is not None and r.width > 1 and r.height > 1:
+        h, w = np.asarray(img).shape[:2]
+        # _page_geom quotes `ta` from the chart's own left edge; the samples
+        # count from the treatment chart's, which is the same instant
+        # wherever the two share a frame
+        own0 = ta + tb * x0
+        g = _page_geom({"plot": info["plot"], "t0_seconds": own0,
+                        "duration_s": tb * (x1 - x0)},
+                       w / r.width, h / r.height, r.x0, r.y0)
+        if g is not None:
+            g["ta"] = g["ta"] + own0 - info["t0_seconds"]
+            info["geom"] = g
+    return channels, info
 
 
 # ===================================================================
@@ -1823,6 +2651,77 @@ def _strip_rules(masks, rows, x0, y0, x1, y1):
     return found
 
 
+# Monitor Pressure is drawn in (189,153,153), a greyed pink, and that is the
+# colour two other pens make where they cross. Where the red Mainline falls
+# through the blue WH Slurry Rate at shutdown, or crosses it on the way up,
+# the anti-aliased overlap comes out (162,123,152), (182,117,140),
+# (186,127,149) — inside Monitor's B_RADIUS, and in a column of its own. On
+# 01569 p84 that left four single pixels where the two pens cross on the
+# way up, against a Monitor trace lying flat on the floor, and a 25-row
+# stroke at the shutdown. Each became a Monitor reading; the four single
+# pixels then seeded the deduction, which walked Monitor up along the WH
+# Slurry Rate it took for a cover and exported a plateau on a chart whose
+# Monitor never leaves zero (Carmine, #742 "a very minor spike issue with
+# TRICAN-1"; #725, and the same spike at the shutdown on 01350, 01433,
+# 01841, 01034, 00625, 01216, 00296, 01697). 01433 p159's walked on along
+# WH Slurry Rate for minutes.
+#
+# A blend has no CORE. These are renders: wherever Monitor is drawn, on a
+# flat stretch or a steep one, some pixel of the stroke lands on its exact
+# palette colour, and the blends of two other pens do not — the nearest any
+# of them comes is 14.2, one pixel such as (190,144,164) in the shutdown
+# strokes on 01569 p84, 01697 p82 and 01841 p122, while every component of
+# the real Monitor traces on 00430 p118, 00625 p120 and 00470 p123 holds a
+# pixel within 10 of it (all but 2, 92 and 16 of their 2,865, 1,989 and
+# 2,505 pixels are kept, and what goes is blends on their own falls). So a
+# Monitor component — 8-connected ink — with no pixel within B_CORE_TOL of
+# the palette colour is not Monitor's.
+#
+# ...except on the floor. Where Monitor rests at zero under a concentration
+# pen, the pen covers its core and what is left is the pale fringe a row
+# above it: 01835 p120 opens with 17 columns of (227,211,211) on the row over
+# DH Prop Conc's (199,204,51), 15.5 from the palette. That is Monitor at
+# zero, hidden, and a reading of zero is what it should give; a component
+# lying wholly in the floor band is kept. Every blend this is for floats.
+#
+# Monitor only: the other four pens are saturated, and the blend of two of
+# them does not land on a third.
+B_CORE_KEYS = ("monitor",)
+B_CORE_TOL = 10.0
+
+
+def _drop_coreless(masks, img, x0, y0, x1, y1, keys=B_CORE_KEYS,
+                   tol=B_CORE_TOL):
+    """Clear, inside the plot, every 8-connected piece of a series' mask
+    that holds no pixel of the series' own palette colour (in place).
+    -> {key: pixels cleared}."""
+    colour = {k: np.array(c, float) for k, c, _l, _u, _a in B_SERIES}
+    out = {}
+    for key in keys:
+        m = masks.get(key)
+        if m is None:
+            continue
+        sub = m[y0:y1, x0 + 1:x1]
+        if not sub.any():
+            continue
+        crop = np.asarray(img[y0:y1, x0 + 1:x1], float)
+        core = ((crop - colour[key]) ** 2).sum(axis=2) <= tol * tol
+        comps, runs = ar._components(sub)
+        floor = sub.shape[0] - 1 - max(3.0, ct.FLOOR_FRAC * sub.shape[0])
+        cleared = 0
+        for comp in comps:
+            if comp["y0"] >= floor:
+                continue                    # at rest on the floor: see above
+            if any(core[r0:r1 + 1, c].any()
+                   for c, r0, r1 in (runs[i] for i in comp["runs"])):
+                continue
+            for c, r0, r1 in (runs[i] for i in comp["runs"]):
+                sub[r0:r1 + 1, c] = False
+            cleared += comp["n"]
+        out[key] = cleared
+    return out
+
+
 def _drop_lone_dots(py, sub, jump=4.0, width=2, dot=2, near=6):
     """Blank a one- or two-column excursion made of nothing but stray dots.
     -> columns blanked.
@@ -1942,6 +2841,7 @@ def extract_image_b(img, sample_sec=1.0, start_hint=None):
 
     masks = b_masks(img)
     _strip_rules(masks, rows, x0, y0, x1, y1)
+    _drop_coreless(masks, img, x0, y0, x1, y1, keys=B_CORE_KEYS)
     # The conc curves are solid lines, so on the gridline rows b_box reports
     # a dash in their masks is a dash, whether or not enough of the rule
     # matched their colour for _is_rule_row to call it theirs. The 2026
@@ -1976,6 +2876,8 @@ def extract_image_b(img, sample_sec=1.0, start_hint=None):
         if not sub.any():
             continue
         py = ar.curve_positions(sub, envelope="turns")
+        _rejoin_notches(sub, py)
+        _edge_tail(sub, py)
         if axis == "conc" and conc_printed:
             _drop_lone_dots(py, sub)
         traced[key] = {"label": label, "unit": unit, "axis": axis,

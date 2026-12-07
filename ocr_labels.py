@@ -407,9 +407,53 @@ def _cd_rect(d):
     return fitz.Rect(d["rect"])
 
 
+def _glyph_box_ok(r):
+    if r.width > OUTLINE_GLYPH_MAX or r.height > OUTLINE_GLYPH_MAX:
+        return False
+    # a degenerate sliver
+    return not (min(r.width, r.height) < 0.05 or max(r.width, r.height) < 0.4)
+
+
+# The flattening that outlined 00956-00959's labels (#311-#313, #354) MERGED
+# a run of glyphs that are plain rectangles into one path: the "ll" of
+# "Well", a well letter "I" and the dash after it are one path of four
+# rectangles, 16.8pt wide (00956 p193), so it failed the glyph-size test, the
+# title broke in two around the hole ("<id> - We" and "Stage 01") and detect,
+# which wants the well id and the stage on one line, saw no chart. Such a
+# path is split back into its rectangles, each its own glyph, but only when
+# it sits IN a string: few rectangles, each glyph-sized, on one line, each
+# beside the last, and a glyph of the same ink drawn right before or after
+# it. A dashed gridline (dozens of dashes, no glyph beside it) and a frame
+# side (too big) stay out.
+_BAR_RUN_MAX = 8
+
+
+def _bar_run(d):
+    """The rectangles of a merged run of bar glyphs, or None."""
+    items = d.get("items") or []
+    if not 2 <= len(items) <= _BAR_RUN_MAX or any(it[0] != "re" for it in items):
+        return None
+    rects = [fitz.Rect(it[1]).normalize() for it in items]
+    if not all(_glyph_box_ok(r) for r in rects):
+        return None
+    box = _cd_rect(d)
+    if min(box.width, box.height) > OUTLINE_GLYPH_MAX:
+        return None                           # not one line of text
+    size = max(max(max(r.width, r.height) for r in rects), 2.0)
+    for a, b in zip(rects, rects[1:]):
+        gap = max(b.x0 - a.x1, a.x0 - b.x1, b.y0 - a.y1, a.y0 - b.y1, 0.0)
+        if gap > _OUTLINE_GAP * size:
+            return None
+    return rects
+
+
 def _glyph_paths(page):
-    """The filled paths small enough to be glyphs, in drawing order."""
-    out = []
+    """The filled paths small enough to be glyphs, in drawing order.
+
+    A merged run of bar glyphs (see _bar_run) comes back as one entry per
+    rectangle, all carrying the path's seqno, in the order they are drawn.
+    """
+    out, runs = [], []
     for d in page.get_cdrawings():
         if d.get("type") != "f" or d.get("fill") is None:
             continue
@@ -417,12 +461,29 @@ def _glyph_paths(page):
         if len(fill) == 3 and min(fill) > 0.9:
             continue                          # white: a mask, not ink
         r = _cd_rect(d)
-        if r.width > OUTLINE_GLYPH_MAX or r.height > OUTLINE_GLYPH_MAX:
+        if not _glyph_box_ok(r):
+            if r.width > OUTLINE_GLYPH_MAX or r.height > OUTLINE_GLYPH_MAX:
+                rects = _bar_run(d)
+                if rects:
+                    runs.append((d.get("seqno", 0), r, fill, d, rects))
             continue
-        if min(r.width, r.height) < 0.05 or max(r.width, r.height) < 0.4:
-            continue                          # a degenerate sliver
         out.append((d.get("seqno", 0), r, fill, d))
-    out.sort(key=lambda g: g[0])
+    if runs:
+        near = {g[0]: g for g in out}
+        for seq, box, fill, d, rects in runs:
+            nb = [near.get(seq - 1), near.get(seq + 1)]
+            reach = 2.0 * max(max(max(q.width, q.height) for q in rects), 2.0)
+            if not any(g is not None and g[2] == fill
+                       and fitz.Rect(g[1].x0 - reach, g[1].y0 - reach,
+                                     g[1].x1 + reach, g[1].y1 + reach).intersects(box)
+                       for g in nb):
+                continue
+            for k, q in enumerate(rects):
+                e = dict(d)
+                e["items"] = [d["items"][k]]
+                e["rect"] = q
+                out.append((seq, q, fill, e))
+    out.sort(key=lambda g: g[0])          # stable: a run keeps its order
     return out
 
 
@@ -478,7 +539,10 @@ def outline_groups(page):
             size = max(max(x[1].width, x[1].height) for x in cur[-3:])
             size = max(size, r.width, r.height, 2.0)
             gap = max(r.x0 - pr.x1, pr.x0 - r.x1, r.y0 - pr.y1, pr.y0 - r.y1, 0.0)
-            if seq != pseq + 1 or fill != pfill or gap > _OUTLINE_GAP * size \
+            # the same seqno twice is one merged path split back into its
+            # glyphs (_glyph_paths), so those are consecutive too
+            if seq not in (pseq, pseq + 1) or fill != pfill \
+                    or gap > _OUTLINE_GAP * size \
                     or _off_the_line(cur, r, size):
                 close()
                 cur = []

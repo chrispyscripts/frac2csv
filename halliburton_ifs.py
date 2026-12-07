@@ -347,7 +347,21 @@ def _unweld_tick_digit(nums, tol_frac=0.06):
                 short = ("-" if t.startswith("-") else "") + body[:-1]
                 opts.append((float(short), short))
             cand.append((s, opts))
-        span_v = max(abs(o[0]) for _s, os_ in cand for o in os_) or 1.0
+        # The tolerance scales with the ladder's TYPICAL label, not its
+        # largest reading. The largest is exactly the reading most likely to
+        # be a misread: on 00218 p158 OCR welds the tick dash onto the FRONT
+        # of three concentration labels and reads their leading 1 as a 4, so
+        # the window grew to 6% of a number three times the axis maximum. At
+        # that width a ladder divided by ten fits as well as the printed one,
+        # the guards below were satisfied by labels far off their line, and
+        # the top half of the ladder was rewritten a tenth of its value: both
+        # concentrations read ten times low (Carmine, #697; 00222 p181 the
+        # same, #701). The median is what most of the labels say, welded or
+        # not, including where most of them carry the trailing weld this
+        # repair exists for.
+        mags = sorted(abs(o[0]) for _s, os_ in cand for o in os_[:1]
+                      if o[0] != 0)
+        span_v = (mags[len(mags) // 2] if mags else 0.0) or 1.0
         tol = tol_frac * span_v
         best = None
         for i in range(len(cand)):
@@ -1161,12 +1175,31 @@ def _glyph_letters(page, rows, rotated):
         read = [fitz.Rect(w["rect"]) for w in ocr_labels.words(page)]
     except Exception:
         return {}
+    fills = _outline_colours(page)
+    # Each word's ink, the same majority vote _ocr_spans takes. A glyph is
+    # READ when a word in its own ink covers it, which is what the name's
+    # glyphs are. A word in another ink that swallows it has not read it:
+    # 00973 p197 prints the rate entry's teal letter a few points from the
+    # black axis letter over the rate ladder, OCR returns the two as one
+    # black word, and the teal letter — the only unread glyph on its row —
+    # was refused as "already read". Slurry Rate lost its axis and the chart
+    # came back without it (Carmine, #711).
+    inks = []
+    for r in read:
+        tally = defaultdict(int)
+        for rect, rgb in fills:
+            if rect.width < r.width * 3 and rect.height < r.height * 3 \
+                    and r.intersects(rect):
+                tally[rgb] += 1
+        inks.append(max(tally.items(), key=lambda kv: kv[1])[0]
+                    if tally else 0)
     cands = defaultdict(list)
-    for rect, rgb in _outline_colours(page):
+    for rect, rgb in fills:
         if not (_GLYPH_MIN <= rect.width <= _GLYPH_MAX
                 and _GLYPH_MIN <= rect.height <= _GLYPH_MAX):
             continue
-        if any(r.intersects(rect) for r in read):
+        if any(r.intersects(rect) and ink == rgb
+               for r, ink in zip(read, inks)):
             continue
         cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
         if rotated:
@@ -1328,6 +1361,32 @@ def _adopt_orphans(out, orphans, spans):
 def _norm_unit(unit):
     """OCR mangles the superscript, so kg/m3, kg/m? and kg/m* are one unit."""
     return re.sub(r"[^a-z/]", "", (unit or "").lower())
+
+
+# How big an event marker's outline can be, in points: the ring around a one-
+# or two-digit event number, with room to spare, and far short of any curve.
+_MARKER_MAX = 24.0
+
+
+def _marker_ring(d):
+    """True for the outline of an event marker: a small closed shape built
+    of nothing but Bezier arcs.
+
+    The size test above (both sides under 10pt) was meant to keep these out,
+    and IFS v4.4 draws them a little bigger than that: 00080 rings each
+    numbered event with a black ellipse just over 10pt across. A black
+    series takes every black stroke on the page that is not a rule, so every
+    ring was read as N2 Standard Rate — their arc end points sit near the
+    bottom of the plot — and the channel dropped from its steady line to
+    there and back dozens of times in one interval (Carmine, #632, #673).
+
+    A data curve is a polyline; where IFS bends one with an arc it is still
+    dozens of segments long. A ring is a handful of arcs and no lines."""
+    its = d.get("items") or ()
+    if not its or len(its) > 8 or any(it[0] != "c" for it in its):
+        return False
+    r = d["rect"]
+    return r.width <= _MARKER_MAX and r.height <= _MARKER_MAX
 
 
 def _color_close(stroke, legend_int):
@@ -1534,6 +1593,8 @@ def extract_page(page, sample_sec=1.0):
         r = d["rect"]
         if r.width < 10 and r.height < 10:
             continue                       # event-marker glyphs, not curves
+        if _marker_ring(d):
+            continue
         for name, unit, cint, ax in legend:
             if _color_close(c, cint):
                 lst = pts_by_color[cint]

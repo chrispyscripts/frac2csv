@@ -145,5 +145,27 @@ class EndToEnd(unittest.TestCase):
                         "moving the cut has to be said out loud")
 
 
+class DownholeCarriesTheTail(unittest.TestCase):
+    """During a flush the wellhead conc is already 0 while the downhole conc
+    still carries the last of the sand: the cut is still mid-stage."""
+
+    def test_a_flush_read_off_the_wellhead_alone_is_not_the_next_stage(self):
+        n = 107 * 60
+        a = stage(107, rate=[(8.4, 103), (2.0, 4)],
+                  conc=[(142, 90), (0, 17)],          # wellhead done at 90 min
+                  press=[(60, 103), (27, 4)])
+        dh = np.zeros(n)
+        dh[:97 * 60] = 142.0                         # downhole still carrying to 97
+        a["data"]["DH Prop Conc"] = dh
+        got = pipeline._still_pumping_after(a, 95 * 60, 1.0)
+        self.assertGreater(got, 100 * 60)
+
+    def test_with_the_wellhead_alone_the_old_answer_stands(self):
+        a = stage(107, rate=[(8.4, 103), (2.0, 4)],
+                  conc=[(142, 90), (0, 17)],
+                  press=[(60, 103), (27, 4)])
+        self.assertEqual(pipeline._still_pumping_after(a, 95 * 60, 1.0), 95 * 60)
+
+
 if __name__ == "__main__":
     unittest.main()

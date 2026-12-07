@@ -42,8 +42,13 @@ TIME_RE = re.compile(r"([A-Z][a-z]{2})-(\d{1,2})\s+(\d{1,2}):(\d{2})")
 # "100/14-31-062-16w5 - Well 5 - Stage 01"; the id is the same id
 # …and the 2021 Liberty-filed books (00435, 00436) carry an event-sequence
 # code in the well's prefix: "1W0/12-27-062-19W5 - Well 2 - Stage 01"
+# …and the 2025 NTS-named books (00956-00959) print the quarter unit in
+# lower case, as the NTS grid itself writes it: "200/b-012-C-034-D-05 - Well X
+# - Stage 01" (a made-up id of the same shape). Upper case alone matched none
+# of their charts (#311-#313, #354); parse_title files the id upper-cased, as
+# the filename spells it.
 _WELL_ID = re.compile(r"\d[A-Z0-9]\d[-/]\d{2}-\d{2}-\d{2,3}-\d{2}[Ww]\d"
-                      r"|\d{3}[-/][A-Z]-\d{3}-[A-Z]-\d{3}-[A-Z]-\d{2}")
+                      r"|\d{3}[-/][A-Za-z]-\d{3}-[A-Z]-\d{3}-[A-Z]-\d{2}")
 
 
 def unnumbered_title(page):
@@ -78,10 +83,12 @@ def parse_title(text):
     # stage "?" even once detect let them through (#371). The UWI is the
     # id with its separators dropped, which is the same shape the DLS
     # branch above builds and what canon_uwi would make of it anyway.
-    mn = re.search(r"(\d{3})[-/]([A-Z]-\d{3}-[A-Z]-\d{3}-[A-Z]-\d{2})"
+    # The quarter unit may be lower case (00956 p193; "200/b-012-C-034-D-05").
+    mn = re.search(r"(\d{3})[-/]([A-Za-z]-\d{3}-[A-Z]-\d{3}-[A-Z]-\d{2})"
                    r".*?Stage\s*(\d+)", text, re.S)
     if mn:
-        return mn.group(1) + re.sub(r"-", "", mn.group(2)) + "00", str(int(mn.group(3)))
+        return (mn.group(1) + re.sub(r"-", "", mn.group(2)).upper() + "00",
+                str(int(mn.group(3))))
     return "", ""
 
 
@@ -257,6 +264,9 @@ def _outline_spans(page, M):
         floor = ocr_labels.NUMBER_CONF if number else ocr_labels.TEXT_CONF
         if g.get("conf", -1) < floor:
             continue
+        if " - Stage" in t:
+            # a well letter I drawn as a bare bar reads as "|" (00956 p193)
+            t = re.sub(r"\bWell \|(?=\s*-)", "Well I", t)
         r = fitz.Rect(g["rect"])
         if M is not None:
             r = (r * M).normalize()

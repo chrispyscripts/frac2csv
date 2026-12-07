@@ -257,8 +257,15 @@ DRIVE = glob.glob("/Volumes/CnC-2TB-ssd/BCER-Frac/*/"
 # on b8076eb, in the same order: 835.65, 906.86, 832.81, 850.13 and 495.38 --
 # the last of those is page 266, the clean render, which is here to say that
 # this changes nothing about the page the ink vote already handled.
-PAGES = [(188, 1, 223.49), (200, 5, 390.03), (221, 12, 461.36),
-         (260, 25, 467.69), (266, 27, 495.38)]
+#
+# Four of the five moved when hal1 began taking the chocolate pen from the
+# ORANGE family as well as the red (_slurry_conc, #715): 223.49 -> 258.10,
+# 390.03 -> 391.65, 467.69 -> 467.85, 495.38 -> 500.25. Each is the curve
+# itself, read where it had been missing — page 188's was 18% of the chart in
+# fragments and is now the whole pen, peaking where the page does — and none
+# is the title: every one stays under 1.2x the BH pen beside it.
+PAGES = [(188, 1, 258.10), (200, 5, 391.65), (221, 12, 461.36),
+         (260, 25, 467.85), (266, 27, 500.25)]
 
 
 @unittest.skipUnless(DRIVE, "the BCER drive is not mounted")

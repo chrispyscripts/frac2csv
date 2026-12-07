@@ -156,5 +156,61 @@ class Bridge(unittest.TestCase):
         self.assertEqual(int(r["deduced"]["Surface Pressure"].sum()), 6)
 
 
+class OffTheTop(unittest.TestCase):
+    """#97: off the top of its axis is blank, not a line between the climb
+    out and the fall back; a shutdown puts a rate or additive on the floor."""
+
+    def test_a_gap_off_the_top_stays_blank(self):
+        p = [30.0] * 10 + [NAN] * 20 + [40.0] * 10
+        r = chart({"Surface Pressure": p}, axes={"Surface Pressure": (60.0, 0.0)})
+        r["off_top"] = {"Surface Pressure": [(12, 27)]}
+        pipeline._bridge_step_gaps([r], [])
+        v = r["data"]["Surface Pressure"]
+        self.assertTrue(np.isnan(v[10:30]).all())
+        self.assertNotIn("off_top", r)
+
+    def test_other_gaps_on_the_same_curve_are_still_bridged(self):
+        p = [30.0] * 10 + [NAN] * 5 + [32.0] * 10 + [NAN] * 20 + [40.0] * 10
+        r = chart({"Surface Pressure": p}, axes={"Surface Pressure": (60.0, 0.0)})
+        r["off_top"] = {"Surface Pressure": [(27, 42)]}
+        pipeline._bridge_step_gaps([r], [])
+        v = r["data"]["Surface Pressure"]
+        self.assertTrue(np.isfinite(v[10:15]).all())
+        self.assertTrue(np.isnan(v[25:45]).all())
+
+    def test_the_reader_says_where_a_curve_is_off_the_top(self):
+        import auto_raster as ar
+        sub = np.zeros((50, 100), bool)
+        sub[0, 40:60] = True                      # along the frame's top row
+        sub[0, 80:82] = True                      # a peak just grazing it
+        t_cols = np.arange(100) * 2.0             # two seconds a column
+        spans = ar.off_top(sub, t_cols, np.arange(200, dtype=float))
+        self.assertEqual(spans, [(80, 118)])
+
+    def test_a_shutdown_puts_an_additive_on_the_floor(self):
+        n = 2000
+        a = np.full(n, 0.75); a[300:1700] = NAN; a[1700:] = 0.3      # both ends in mid-air
+        b = np.full(n, 0.6); b[310:1690] = 0.0                       # another additive, on the floor
+        q = np.full(n, 3.0); q[305:1695] = 0.0                       # the clean rate, on the floor
+        r = chart({"SSI Conc": a, "FR Conc": b, "Clean Rate": q},
+                  source="STEP chemical chart (raster)",
+                  axes={"SSI Conc": (2.0, 0.0), "FR Conc": (2.0, 0.0), "Clean Rate": (10.0, 0.0)})
+        pipeline._bridge_step_gaps([r], [])
+        v = r["data"]["SSI Conc"]
+        self.assertTrue(np.allclose(v[300:1700], 0.0))
+
+    def test_a_long_gap_while_the_job_pumps_is_still_a_line(self):
+        n = 2000
+        a = np.full(n, 0.75); a[300:1700] = NAN; a[1700:] = 0.3
+        b = np.full(n, 0.6)                                          # another additive, pumping
+        q = np.full(n, 3.0)
+        r = chart({"SSI Conc": a, "FR Conc": b, "Clean Rate": q},
+                  source="STEP chemical chart (raster)",
+                  axes={"SSI Conc": (2.0, 0.0), "FR Conc": (2.0, 0.0), "Clean Rate": (10.0, 0.0)})
+        pipeline._bridge_step_gaps([r], [])
+        v = r["data"]["SSI Conc"]
+        self.assertAlmostEqual(float(v[1000]), 0.75 + (0.3 - 0.75) * 701 / 1401, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()

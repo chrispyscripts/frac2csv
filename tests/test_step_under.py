@@ -235,5 +235,34 @@ class WhUnderDh(unittest.TestCase):
         self.assertTrue(np.all(py_w[80:380] == 297.0))
 
 
+class CoverFallingAway(unittest.TestCase):
+    """00200 p153 (#651): Prop Conc falls away across four columns and the
+    Btm Prop Conc it hid shows just past them. The walk back from there spent
+    its dropout columns on the fall and never reached the hold."""
+
+    def test_the_walk_goes_on_behind_the_fall(self):
+        o = np.zeros((H, W), bool)
+        g = np.zeros((H, W), bool)
+        stroke(o, range(0, 60), np.full(60, 150.0))          # orange in view, lower
+        stroke(o, range(305, 340), np.full(35, 100.0))       # back in view after the fall
+        stroke(g, range(60, 301), np.full(241, 100.0))       # green holding over it
+        for k, c in enumerate(range(301, 305)):              # green's fall, four columns
+            g[99:150 + 40 * k, c] = True
+        stroke(g, range(305, 400), np.full(95, 290.0))       # green on the floor after
+        py_o = np.full(W, np.nan)
+        py_o[:60] = 150.0
+        py_o[305:340] = 100.0
+        py_g = np.full(W, np.nan)
+        py_g[60:301] = 100.0
+        py_g[301:305] = (124.0, 144.0, 164.0, 184.0)         # medians of the fall
+        py_g[305:] = 290.0
+        cols = step1._fill_under(o, py_o, g, py_g)
+        self.assertIn(300, cols)
+        self.assertIn(100, cols)
+        self.assertTrue(np.all(py_o[100:301] == 100.0))
+        for c in range(301, 305):                            # nothing deduced on the fall
+            self.assertNotIn(c, cols)
+
+
 if __name__ == "__main__":
     unittest.main()

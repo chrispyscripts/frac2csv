@@ -55,6 +55,17 @@ class StageOrder(unittest.TestCase):
         self.assertEqual(rs[1]["meta"]["start_time"], "14:25:00")
         self.assertEqual(rs[2]["meta"]["start_time"], "19:41:00")
 
+    def test_a_charts_tail_into_the_next_stage_is_not_out_of_order(self):
+        # 00218: each stage chart runs eleven minutes into the next stage's;
+        # stage 1's sheet and chart differ by hours, so it is tried first
+        rs = [stage(1, "2020-01-24T23:46", 107, "2020-01-24T20:31"),
+              stage(2, "2020-01-25T01:22", 61, "2020-01-25T01:28"),
+              stage(3, "2020-01-25T02:12", 49, "2020-01-25T02:18"),
+              stage(4, "2020-01-25T03:00", 37, "2020-01-25T02:57")]
+        self.assertEqual(pipeline._trican_order(rs, []), 0)
+        self.assertEqual((rs[0]["meta"]["date"], rs[0]["meta"]["start_time"]), ("2020-01-24", "23:46:00"))
+        self.assertEqual(rs[1]["meta"]["start_time"], "01:22:00")
+
     def test_stages_in_order_are_left_alone(self):
         rs = [stage(1, "2019-11-08T17:42", 171), stage(2, "2019-11-08T23:53", 153),
               stage(3, "2019-11-09T04:43", 134)]

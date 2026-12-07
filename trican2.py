@@ -212,13 +212,23 @@ def parse_page(page):
     return row
 
 
+# a layout-A chart page's title and the stage its heading names ("Stage 7: ...")
+_CHART_TITLE = "PRESSURES, RATES, AND CONCENTRATIONS"
+_CHART_STAGE = re.compile(r"\bStage\s+(\d{1,3})\s*:", re.I)
+
+
 def parse_document(path_or_doc):
     doc = path_or_doc if isinstance(path_or_doc, fitz.Document) else fitz.open(path_or_doc)
     header, rows = {}, []
     n = 0
+    chart_stage = None          # the stage the chart page just before says
     for pno in range(len(doc)):
         page = doc[pno]
         if not detect(page):
+            t = page.get_text()
+            if _CHART_TITLE in t.upper():
+                m = _CHART_STAGE.search(t)
+                chart_stage = m.group(1) if m else None
             continue
         text = page.get_text()
         if not header:
@@ -234,7 +244,16 @@ def parse_document(path_or_doc):
                 header["well"] = " ".join(m.group(1).split())
         n += 1
         row = parse_page(page)
-        row["stage"] = n            # pages carry no stage id; document order
+        # The sheet carries no stage id. Its place among the sheets (`sheet`)
+        # is what stage_clock keys on — trican_charts.sheet_after_chart maps
+        # chart pages onto it — but the STAGE is the one the chart printed
+        # just before it says: 19 of the 200 layout-A books skip, repeat or
+        # reorder stages (00266 runs 1-3 then 17-44), and numbering the table
+        # by document order put stage 4's number on stage 17's row. Document
+        # order only where no chart before it names a stage.
+        row["sheet"] = n
+        row["stage"] = int(chart_stage) if chart_stage else n
+        chart_stage = None
         row["page"] = pno + 1
         rows.append(row)
     if not isinstance(path_or_doc, fitz.Document):
@@ -524,7 +543,7 @@ def stage_clock(doc):
     out, bare = {}, []
     for r in rows:
         try:
-            stage = int(r["stage"])
+            stage = int(r.get("sheet", r["stage"]))
         except (KeyError, TypeError, ValueError):
             continue
         got = _parse_start(r.get("start"))

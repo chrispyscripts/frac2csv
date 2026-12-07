@@ -23,7 +23,9 @@ on the WellSight drive:
 How the file stores one (after the column's own title, the second time it is
 written): 01, <u32 k cells>, <u32 0/1>, <u8 0/1>, <u32 L labels>, L
 length-prefixed labels, <u32 colour>, <f64 step>, one byte, <u32 n rows>,
-then n rows of <u32 k> and k bytes (1 = filled). Row i covers top + i*step
+then n rows of <u32 k> and k bytes (1 = filled). STRIP.LOG 6.4 and later
+write one byte more after <u32 k cells> (0 on every log looked at on the
+drive); the rest is the same. Row i covers top + i*step
 down to top + (i+1)*step, as the lithology column's samples do (grain-size
 cells line up with the rock column at no offset, and a bar on the printout
 starts at the row's depth).
@@ -146,14 +148,32 @@ def _str(b, p):
 
 
 def _grid_at(b, p, title):
-    """the grid whose title starts at p, or None when what follows is not one"""
+    """the grid whose title starts at p, or None when what follows is not one:
+    the layout STRIP.LOG 6.3 and older write, else the one 6.4 and later do
+    (a byte more after the cell count). Every row starts with the cell count,
+    so a header read a byte off fails on its rows: neither layout is read as
+    the other."""
     q = p + len(title)
-    if q + 14 > len(b) or b[q] != 1:
+    g = _grid_after(b, q, 0)
+    if g is None:
+        g = _grid_after(b, q, 1)
+    if g is not None:
+        g["title"] = title.decode("latin-1")
+    return g
+
+
+def _grid_after(b, q, pad):
+    """the grid whose header starts at q (its 01 byte), with pad bytes after
+    the cell count (0, or the 6.4 layout's 1, which must be 0), or None"""
+    if q + 14 + pad > len(b) or b[q] != 1:
         return None
-    k, flag, flag2, nlab = struct.unpack_from("<IIBI", b, q + 1)
+    k = struct.unpack_from("<I", b, q + 1)[0]
+    if pad and any(b[q + 5:q + 5 + pad]):
+        return None
+    flag, flag2, nlab = struct.unpack_from("<IBI", b, q + 5 + pad)
     if not 1 <= k <= 40 or flag > 1 or flag2 > 1 or not 1 <= nlab <= 41:
         return None
-    r, labels = q + 14, []
+    r, labels = q + 14 + pad, []
     for _ in range(nlab):
         s, r = _str(b, r)
         if s is None:
@@ -171,15 +191,24 @@ def _grid_at(b, p, title):
             return None
         rows.append(tuple(1 if v else 0 for v in b[s0 + 4:s0 + 4 + k]))
         s0 += 4 + k
-    return {"title": title.decode("latin-1"), "labels": labels, "step": round(step, 6), "rows": rows}
+    return {"labels": labels, "step": round(step, 6), "rows": rows}
+
+
+def _names(title):
+    """the names a column's grid can be written under: its title, and the
+    title without a trailing % ("Porosity %" -> "Porosity": a log can print
+    the column's unit in its title and keep the grid under the plain name)"""
+    base = re.sub(r"\s*\(?\s*%\s*\)?\s*$", "", title)
+    return {title, base} if base and base != title else {title}
 
 
 def grids(body, titles):
     """every Porosity / Grain Size grid in an inflated log body, looked for
-    under each of the log's track and column titles:
-    [{title, kind, labels, step, rows}] (rows: one tuple of 0/1 per cell)"""
+    under each of the log's track and column titles (and each without a
+    trailing %): [{title, kind, labels, step, rows}] (rows: one tuple of 0/1
+    per cell)"""
     out, seen = [], set()
-    for t in sorted({t for t in titles if _kind(t)}):
+    for t in sorted({n for t in titles if _kind(t) for n in _names(t) if _kind(n)}):
         tb = t.encode("latin-1", "ignore")
         p = body.find(tb)
         while p >= 0:

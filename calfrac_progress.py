@@ -868,12 +868,144 @@ def split_page(samples, data, nzones, sample_sec=1.0, min_gap_s=300.0):
             i = j + 1
         if length >= _MIN_STABLE:
             runs = runsets[start + length // 2]      # middle of the stable band
-            return _bounds(sorted((a + b) // 2 for a, b, _len in runs), n)
+            if name == "Slurry Rate":
+                cuts = [(a + b) // 2 for a, b, _len in runs]
+            else:
+                cuts = _cuts_at_pumps(runs, data, sample_sec)
+            return _bounds(sorted(cuts), n)
     return None
 
 
 # how many neighbouring thresholds must agree before a boundary set is believed
 _MIN_STABLE = 3
+
+# A pumping break inside a concentration pause: slurry rate below this share
+# of the page's working rate for at least _DIP_MIN_S. Between MView zones the
+# rate falls to a ball-drop rate, a small fraction of the working rate, or to
+# zero for a few minutes; within a zone, pad and flush run at full rate.
+_DIP_FRAC = 0.35
+_DIP_MIN_S = 60.0
+
+
+def _rate_dips(data, sample_sec):
+    """-> f(a, b): the longest stretch in samples [a, b) where the slurry
+    rate is down at a pumping break, as (start, end), or None. None for the
+    whole page when it carries no usable rate."""
+    rate = data.get("Slurry Rate")
+    if rate is None:
+        return None
+    r = np.nan_to_num(np.asarray(rate, float), nan=0.0)
+    live = r[r > 0.3]
+    if live.size < 10:
+        return None
+    down = r < _DIP_FRAC * float(np.percentile(live, 60))
+    need = max(1, int(round(_DIP_MIN_S / sample_sec)))
+
+    def longest(a, b):
+        best, st = None, None
+        for k in range(a, b + 1):
+            if k < b and down[k]:
+                if st is None:
+                    st = k
+            elif st is not None:
+                if k - st >= need and (best is None or
+                                       k - st > best[1] - best[0]):
+                    best = (st, k)
+                st = None
+        return best
+    return longest
+
+
+def _cuts_at_pumps(runs, data, sample_sec):
+    """Cuts for boundary runs found on a curve other than the rate.
+
+    A concentration pause runs from the end of one zone's sand to the start
+    of the next zone's, and its middle is not where the zone changed: the
+    flush at full rate comes first, then the rate drops to the ball-drop
+    rate, then sand resumes. On 00256 p50 the flush outlasts the ball drop,
+    the middle falls in the flush, and the last minute of zone 1's flush went
+    to zone 2 (Carmine, #116; 00195 p82 the same at several cuts, #115).
+    Where the rate shows a pumping break inside the pause, the cut is kept
+    INSIDE that break: a middle that falls while the pumps are still up
+    moves to where they came down, one already in the break stays where it
+    was. Moving it only that far keeps
+    the cuts where the summary sheets' printed starts put the zone changes —
+    measured on 00256 and 00195 those sit at the break's start, not its
+    middle — so the clock fitted to them does not shift."""
+    dip = _rate_dips(data, sample_sec)
+    out = []
+    for a, b, _len in runs:
+        out.append(_inside_break((a + b) // 2, dip(a, b) if dip else None))
+    return out
+
+
+def _inside_break(cut, brk):
+    """`cut` moved into the pumping break `brk` (start, end), if there is
+    one."""
+    if not brk:
+        return cut
+    return min(max(cut, brk[0]), brk[1] - 1)
+
+
+def split_page_at_pumps(samples, data, nzones, sample_sec=1.0,
+                        min_gap_s=300.0):
+    """-> [(start_idx, end_idx)] with exactly `nzones` entries, or None.
+
+    Tried after split_page and after the summary sheet's printed times have
+    had their say (pipeline._split_progress): where a sheet times the zones
+    its choice among the pauses is the better one — a long shut-in is cut at
+    the start it prints, not in its middle."""
+    n = len(samples)
+    if nzones <= 1 or n < 2:
+        return None
+    return _split_on_conc_at_pumps(data, n, nzones - 1, sample_sec, min_gap_s)
+
+
+def _split_on_conc_at_pumps(data, n, want, sample_sec, min_gap_s):
+    """Last data-only try: concentration pauses that hold a pumping break.
+
+    Concentration returns to zero between zones and also inside them (pad,
+    flush, a sweep), so its pauses often outnumber the boundaries; the rate
+    alone can miss them, falling only for a minute or two at the ball drop.
+    A boundary is where BOTH happen: sand off and pumps down. On 00366 p83
+    the concentration pauses several more times than there are zone changes
+    at every threshold and the rate shows only a few long breaks, so without
+    the summary sheet the page stayed whole (Carmine, #114); the pauses that
+    hold a rate break come out at exactly one per changeover at every
+    threshold. Held to the same rule as split_page: the
+    count must be the caption's and hold across _MIN_STABLE thresholds."""
+    dip = _rate_dips(data, sample_sec)
+    if dip is None:
+        return None
+    for name in ("WH Prop Conc", "BH Prop Conc"):
+        signal = data.get(name)
+        if signal is None:
+            continue
+        sets = []
+        for frac in _THRESHOLDS:
+            runs = sorted(r for r in _quiet_runs(signal, sample_sec, frac)
+                          if r[2] >= min_gap_s)
+            cuts = []
+            for a, b, _len in runs:
+                got = dip(a, b)
+                if got:
+                    cuts.append(_inside_break((a + b) // 2, got))
+            sets.append(cuts)
+        best = length = 0
+        i = 0
+        while i < len(sets):
+            if len(sets[i]) != want:
+                i += 1
+                continue
+            j = i
+            while j + 1 < len(sets) and len(sets[j + 1]) == want:
+                j += 1
+            if j - i + 1 > length:
+                best, length = i, j - i + 1
+            i = j + 1
+        if length >= _MIN_STABLE:
+            return _bounds(sorted(sets[best + length // 2]), n)
+    return None
 
 
 def pump_onset(data, a, b, sample_sec=1.0, frac=0.25):

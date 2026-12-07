@@ -232,6 +232,18 @@ def fill_under(sub_o, py_o, sub_g, py_g, tol_px=None, gap=2, islands=True,
                 # had WH at 242.3 through every second of it and BH at 242.3
                 # on both sides, and stayed empty. A few columns without the
                 # cover are a dropout; more than that is the cover leaving.
+                #
+                # Nor is a column whose cover ink still crosses the hidden
+                # curve's row: the cover falling away over it is drawn on top
+                # of it. 00200 p153's Prop Conc falls from 245 kg/m3 to the
+                # floor across four columns, the Btm Prop Conc it hid shows
+                # again just past them, and the walk back from there spent
+                # its dropout columns on the fall and never reached the hold
+                # (Carmine, #651). Nothing is deduced in such a column — on a
+                # fall the hidden curve could be anywhere along it — but the
+                # walk goes on through it.
+                if sub_g[max(0, int(last - tol)):int(last + tol) + 1, c].any():
+                    continue
                 missed += 1
                 if missed > COVER_SKIP_MAX:
                     last = np.nan               # the trace is lost here

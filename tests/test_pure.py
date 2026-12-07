@@ -984,13 +984,15 @@ class CalfracVariantPick(unittest.TestCase):
         self.assertEqual(set(res[0]["data"]), set(self.ALL4))
 
     def test_a_zone_printed_once_is_left_alone(self):
-        """Nothing to choose between, so nothing is renamed or dropped —
-        touching these would change every single-sheet Calfrac file."""
+        """Nothing to choose between, so nothing is dropped and nothing is
+        said. Its label does lose the sheet's name, "3 Surface" -> "3": the
+        tag is the sheet's, not the stage's, and Carmine reported it in the
+        label as a fault (#580)."""
         res = [self._s("3 Surface", self.THIN)]
         notes = []
         pipeline._pick_variant(res, notes)
         self.assertEqual(len(res), 1)
-        self.assertEqual(res[0]["meta"]["stage"], "3 Surface")
+        self.assertEqual(res[0]["meta"]["stage"], "3")
         self.assertEqual(notes, [])
 
     def test_other_providers_are_untouched(self):

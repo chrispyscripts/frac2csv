@@ -450,6 +450,7 @@ def _drop_strays(sub, py):
     """
     H = sub.shape[0]
     ref = ar._rolling_median(py, STRAY_WIN)
+    cand = []
     for cx in np.flatnonzero(np.isfinite(py) & np.isfinite(ref)):
         if abs(py[cx] - ref[cx]) <= ar.SPIKE_TOL * H:
             continue
@@ -460,8 +461,233 @@ def _drop_strays(sub, py):
         here = py[cx]
         run = min(runs, key=lambda q: abs(float(np.median(q)) - here))
         if int(run[-1] - run[0] + 1) <= ar.SPIKE_RUN:
-            py[cx] = np.nan
+            cand.append(int(cx))
+    if cand:
+        # ...except the flat top of an excursion the pen climbs into and
+        # falls out of: see _run_table.
+        cand = ar._unbracketed(cand, py, ref, _run_table(sub, py),
+                               ar.SPIKE_RUN)
+        py[cand] = np.nan
     return py
+
+
+# THE FLAT TOP OF A NARROW EXCURSION is exactly what the spike test above
+# exists to remove, judged by its shape alone: a few columns of pen-thin ink
+# far from a 31-column median that the excursion is too short to move. On
+# 01242 p267 the pressure test climbs from the floor to its peak, holds there
+# for a few columns and falls back (Carmine, #107: "a small miss at the
+# pressure test portion at the very top"). The top is seven columns of a
+# 3-px pen at row 214 while the median sits on the floor near row 680, so
+# both curve_positions' guard and this one blanked all seven; the rise and
+# the fall are tall runs and survived, and the export drew the right peak
+# with a hole across its top — wider than ct.resample will bridge.
+#
+# auto_raster already tells the two apart (_unbracketed, #829): a stretch
+# whose ends are each JOINED to a tall run in the next column — the pen's
+# own climb into it and fall out of it — is an excursion the chart drew. A
+# stray has no such stroke beside it. hal1 asks curve_positions for that
+# (bracketed=True) and asks it again here, with this pass's own reference,
+# so the second look does not take back what the first one kept.
+def _run_table(sub, py, gap=2):
+    """curve_positions' per-column run table, (key, height, lo, hi) per run,
+    keyed by the row the track was read at so _unbracketed can find it."""
+    cols = []
+    for cx in range(sub.shape[1]):
+        ys = np.flatnonzero(sub[:, cx])
+        if not len(ys):
+            cols.append(())
+            continue
+        here = py[cx]
+        rs = []
+        for r in np.split(ys, np.flatnonzero(np.diff(ys) > gap) + 1):
+            lo, hi = int(r[0]), int(r[-1])
+            key = (float(here) if np.isfinite(here) and lo - 0.5 <= here <= hi + 0.5
+                   else float(np.median(r)))
+            rs.append((key, hi - lo + 1, lo, hi))
+        cols.append(tuple(rs))
+    return cols
+
+
+# A grey vertical rule laid over the chart blends every pen that crosses it
+# out of its colour family for a column, and what is left in that column is
+# whatever stray pixel still passes — 00785 p229 col 74: the crimson trace at
+# plot row 680 is gone and a single purple-grey blend at row 691, on the
+# floor, passes the crimson rule (b >= g). One column of one pixel, 11 rows
+# off the trace on both sides: under curve_positions' spike tolerance (83
+# rows), so it stayed, and the export dipped toward zero and back
+# exactly on the rule (Carmine, #108: "small tiny spike on TR pressure seems
+# to coincide with the gray backside pressure line").
+#
+# A pen is never one pixel tall where it moves, so a reading made of a
+# one- or two-pixel dot that departs from the trace on BOTH sides, while
+# the two sides agree with each other, is not the pen. Both sides are
+# required: a pale climb on a light render (01366 p141's Slurry Rate leaving
+# the floor) arrives as single dots a few rows apart with nothing yet to its
+# left, and those are the curve. This is trican_charts._drop_lone_dots' test
+# with that one condition made strict.
+LONE_JUMP = 4.0       # rows off both sides
+LONE_DOT = 2          # rows: the tallest ink a dot may hold
+LONE_WIDTH = 2        # columns
+LONE_NEAR = 6         # columns either side to look for the trace
+
+
+def _drop_lone_dots(py, sub):
+    """Blank one- or two-column dots off a trace that agrees with itself on
+    both sides of them (in place). -> columns blanked."""
+    n = len(py)
+    tallest = np.zeros(n, int)
+    for c in np.flatnonzero(np.isfinite(py)):
+        ys = np.flatnonzero(sub[:, c])
+        if len(ys):
+            tallest[c] = max(len(r) for r in
+                             np.split(ys, np.flatnonzero(np.diff(ys) > 1) + 1))
+    cand = np.isfinite(py) & (tallest <= LONE_DOT) & (tallest > 0)
+    c = dropped = 0
+    while c < n:
+        if not cand[c]:
+            c += 1
+            continue
+        e = c + 1
+        while e < n and cand[e] and abs(py[e] - py[c]) <= 2:
+            e += 1
+        if e - c <= LONE_WIDTH:
+            lft = [py[k] for k in range(c - 1, max(-1, c - 1 - LONE_NEAR), -1)
+                   if np.isfinite(py[k])]
+            rgt = [py[k] for k in range(e, min(n, e + LONE_NEAR))
+                   if np.isfinite(py[k])]
+            mid = float(np.nanmean(py[c:e]))
+            if (lft and rgt and abs(lft[0] - rgt[0]) <= LONE_JUMP
+                    and abs(mid - lft[0]) > LONE_JUMP
+                    and abs(mid - rgt[0]) > LONE_JUMP):
+                py[c:e] = np.nan
+                dropped += e - c
+        c = e
+    return dropped
+
+
+# A COLUMN HOLDS ONE READING, and a turn the pen makes inside one column has
+# nowhere to go. curve_positions reads a swept column at whichever end of its
+# run lies further from a 31-column median, which keeps the excursion a
+# column is part of — and drops the other end when the pen turned there.
+# 00784 p282 ends its stage with both concentrations jumping from their
+# plateau to a thin spike and straight down to zero (#72 "missing the step
+# down"): BH Prop Conc's spike is two columns of one run each, rows 466..691
+# and 466..692, both read at the bottom, and the export stopped at the
+# plateau, well short of the spike the page draws. 00785 p229's spikes
+# (#108) are the same shape.
+#
+# So where a column's ink reaches a turn the reading does not hold, that end
+# is read too, as an extra point a fraction of a column before or after the
+# column's own reading: before it when the reading continues into the next
+# column (the pen turned on the way in), after it when it continues from the
+# last. Nothing already read moves; the turn is ADDED.
+#
+# A turn is judged by the INK around it, not by the neighbours' readings:
+# those are themselves one end of a swept run, and on a steep climb every
+# column's reading sits at the bottom while its ink reaches higher than the
+# last — 00785 p229's pressure leaving the floor at the start is four such
+# columns, and a reading-based test put a tip on each. Here the tip's row is
+# followed sideways through the columns whose ink reaches the same row (the
+# spike's own width, at most TIP_PLATEAU columns), and it is a turn only if
+# the column on EACH side of that stretch stops short of it. A climb fails
+# at once: the next column's ink goes higher still.
+#
+# The ink considered in the column itself is the run the reading sits in,
+# joined across gaps of up to TIP_GAP rows — how far a turn's anti-aliasing
+# opens between the stroke up and the stroke down (00784 p282's slurry spike
+# arrives as 465..493 and 497..692).
+#
+# What this does NOT reach: 00785 p229's water-hammer bounce at shutdown
+# (#108), where the pressure falls to plot row 562, bounces to 486 and
+# settles at 517. The bounce top is 486..487 in two columns, and the column
+# before them holds the fall from above passing through the same rows, so
+# by ink alone it is not a turn; it still reads a few MPa under the page's
+# bounce top.
+# And a turn must stand clear of the ink either side of it: the columns
+# beyond the stretch must stop short of the tip by more than the tallest run
+# the spike guard still calls pen-thin (auto_raster.SPIKE_RUN). A purple
+# pen's own wobble on 00423 p309, a tick five rows over the ink beside it,
+# is ink, but it is the pen's thickness and not a move of the job, and
+# reading it moved that chart's peak for nothing.
+TIP_GAP = 4           # rows: a turn's two strokes may part by this much
+TIP_MARGIN = 3        # rows: closer than this is the same level
+TIP_REACH = 3         # columns either side to find a neighbour's reading
+TIP_PLATEAU = 6       # columns: widest spike top followed sideways
+TIP_OFFSET = 0.4      # of a column: where the extra point is placed
+
+
+def _turn_tips(sub, py):
+    """-> [(column, row, side)] the turns a single reading per column lost.
+
+    `side` is -1 when the turn comes before the column's own reading, +1
+    when it comes after. Only columns whose reading sits on their own ink
+    are asked: a column the deduction fills is read off another curve.
+    """
+    H, n = sub.shape
+    occ = sub.any(axis=0)
+    top = np.where(occ, sub.argmax(axis=0), H)
+    bot = np.where(occ, H - 1 - sub[::-1].argmax(axis=0), -1)
+    fin = np.isfinite(py)
+    out, seen = [], set()
+
+    def near(c, step):
+        for k in range(1, TIP_REACH + 1):
+            j = c + step * k
+            if 0 <= j < n and fin[j]:
+                return float(py[j])
+        return None
+
+    def plateau(c, end, peak):
+        """The stretch of columns whose ink reaches `end`, or None when the
+        ink on either side reaches past it or the stretch runs on."""
+        ext = top if peak else bot
+        lo = hi = c
+        for step in (-1, 1):
+            j = c
+            while True:
+                j += step
+                if j < 0 or j >= n or not occ[j]:
+                    return None
+                past = ext[j] < end - TIP_MARGIN if peak \
+                    else ext[j] > end + TIP_MARGIN
+                if past:
+                    return None
+                if abs(float(ext[j]) - end) > TIP_MARGIN:
+                    if abs(float(ext[j]) - end) <= ar.SPIKE_RUN:
+                        return None             # the pen's own thickness
+                    break                       # stops short: the tip ends here
+                lo, hi = min(lo, j), max(hi, j)
+                if hi - lo + 1 > TIP_PLATEAU:
+                    return None
+        return lo, hi
+
+    for c in np.flatnonzero(fin):
+        ys = np.flatnonzero(sub[:, c])
+        if len(ys) < 2 * TIP_MARGIN:
+            continue
+        here = float(py[c])
+        runs = np.split(ys, np.flatnonzero(np.diff(ys) > TIP_GAP) + 1)
+        run = next((r for r in runs if r[0] - 0.5 <= here <= r[-1] + 0.5),
+                   None)
+        if run is None:
+            continue
+        L, R = near(c, -1), near(c, +1)
+        for end, peak in ((float(run[0]), True), (float(run[-1]), False)):
+            if abs(end - here) <= TIP_MARGIN:
+                continue
+            span = plateau(c, end, peak)
+            if span is None or (span, peak) in seen:
+                continue
+            if any(fin[k] and abs(float(py[k]) - end) <= TIP_MARGIN
+                   for k in range(span[0], span[1] + 1)):
+                continue                        # the stretch already reads it
+            seen.add((span, peak))
+            side = -1 if (L is not None and R is not None
+                          and abs(here - L) > abs(here - R)) else 1
+            if L is None and R is not None:
+                side = -1
+            out.append((int(c), end, side))
+    return out
 
 
 def _clean_track(sub, py):
@@ -553,11 +779,132 @@ def _bh_conc(masks):
     return mag if red is None else (mag & ~red)
 
 
+def _slurry_conc(masks, g, b):
+    """The chocolate Slurry Prop Conc mask: chocolate ink from the red family
+    AND the orange family, wherever auto_raster's red/orange cut put it.
+
+    hue_masks splits warm ink into red and orange on g - b against a margin
+    (m3) that scales with how colourful the PAGE is. The chocolate pen sits
+    close to that line — its core carries g - b = 37 on the common render,
+    where m3 is 40.7 — and on a page whose colour is mostly washed out the
+    margin drops to its floor of 16.8 and the pen goes over it. 01367 p188
+    lays grey vertical gridlines over the whole chart, its ink measures a
+    saturation of 12, and of the 1,713 chocolate pixels in the plot 1,588 came
+    back orange: Slurry Prop Conc read 18% of the chart in short fragments
+    while the curve is drawn from first proppant to flush (Carmine, #715:
+    "Missing both conc data sets"). Lighter renders of the same template
+    (01366, 01537, 00274) lose 25-30% of the pen the same way.
+
+    Nothing else on this template is orange: the crimson pressure carries
+    b > g, the purple, green and grey pens are not warm at all. So the
+    chocolate is whatever warm ink is not crimson, on either side of the cut.
+    """
+    red, ora = masks.get("red"), masks.get("orange")
+    out = None if red is None else (red & (g > b + 15))
+    if ora is not None:
+        out = ora if out is None else (out | ora)
+    return out
+
+
+# The chocolate pen's END, where it falls to zero at the end of the
+# proppant and runs on along the floor until the flush is done. 01367 p188
+# (Carmine, #715) reads Slurry Prop Conc to the top of that fall and no
+# further: the fall is drawn over a grey gridline and the floor stretch along
+# the black bottom rule, and the pen's ink, darkened by both, keeps its hue
+# but not its margin — every pixel of them measures g - b = 15 exactly, where
+# the mask asks for more than 15 on the red side. The chocolate's own core on
+# that page is g - b 16-56.
+#
+# The margin itself is not lowered. Taken down to 9 everywhere it does read
+# the fall, but along the Treating Pressure trace 471 warm pixels on 89
+# charts measure 10-15 too (crimson where it crosses another pen), and on
+# 01367 p260 and 00413 p248 they lent the chocolate trace a top it never
+# draws (the peaks tests/test_hal_light_title and test_hal_turned_title
+# pin). So the darker ink is read only where nothing else can be: at the
+# trace's very end, as ONE stroke running from the last reading down into
+# the floor band, and then along the floor band, column after column, until
+# the BH pen comes down onto the floor over it (from there the page shows
+# no chocolate, and the deduction says what is under it, labelled as such).
+CHOC_DARK_MARGIN = 9      # g - b: the chocolate darkened by a rule or gridline
+FALL_REACH = 4            # columns either side of the last reading for the fall
+FLOOR_GAP = 2             # columns without floor ink that do not end the stretch
+FALL_GAP = 8              # rows: another pen crossing the fall (01367 p188's BH
+                          #   pen crosses it in six) does not break it
+
+
+def _slurry_conc_dark(masks, g, b):
+    """The chocolate mask with its darkened ink in: _slurry_conc's, with the
+    red-side margin at CHOC_DARK_MARGIN. For _fall_to_floor only."""
+    red, ora = masks.get("red"), masks.get("orange")
+    out = None if red is None else (red & (g > b + CHOC_DARK_MARGIN))
+    if ora is not None:
+        out = ora if out is None else (out | ora)
+    return out
+
+
+def _fall_to_floor(sub, py, dark, warm=None, cover=None):
+    """The fall to zero and the floor stretch after a trace that stops in
+    mid-air (in place) -> the columns read.
+
+    `dark` is the darkened-ink mask on the same crop as `sub`. Read only
+    where its ink runs, in one stroke (another pen may cross it), from the
+    last reading (within three rows) down into the floor band, within
+    FALL_REACH columns of it either side; then each later column whose
+    floor band holds warm ink (`warm`, the red and orange families; `dark`
+    where it is not given) is read at the lowest run there, until
+    FLOOR_GAP + 1 columns in a row hold none, or until `cover` (the BH
+    pen's traced rows, painted over this one) lies in the floor band too:
+    from there the page shows the BH pen and no chocolate, and what is
+    under it is for the deduction to say. Warm, not dark, on the floor:
+    pressed into the black rule the pen's ink loses its green altogether on
+    some charts (01367 p200, p227 measure b > g there), and the fall it
+    runs on from is what says whose ink it is. The columns read take that
+    ink into `sub` too, so the coverage and the deduction that follow see
+    them."""
+    H, n = sub.shape
+    f = np.flatnonzero(np.isfinite(py))
+    if not len(f) or dark is None:
+        return []
+    last = int(f[-1])
+    floor_from = int(H - 1 - max(3.0, ct.FLOOR_FRAC * H))
+    top = float(py[last])
+    if top >= floor_from:
+        return []                           # already on the floor
+    fall = None
+    for c in range(max(0, last - FALL_REACH), min(n, last + FALL_REACH + 1)):
+        ys = np.flatnonzero(dark[:, c])
+        for run in np.split(ys, np.flatnonzero(np.diff(ys) > FALL_GAP) + 1):
+            if len(run) and run[0] <= top + 3 and run[-1] >= floor_from:
+                fall = c
+                break
+        if fall is not None:
+            break
+    if fall is None:
+        return []
+    floor = dark if warm is None else warm
+    got, gap = [], 0
+    for c in range(max(fall, last + 1), n):
+        if cover is not None and np.isfinite(cover[c]) and cover[c] >= floor_from:
+            break
+        ys = np.flatnonzero(floor[floor_from:, c])
+        if not len(ys):
+            gap += 1
+            if gap > FLOOR_GAP:
+                break
+            continue
+        gap = 0
+        runs = np.split(ys, np.flatnonzero(np.diff(ys) > 1) + 1)
+        py[c] = float(floor_from + np.mean(runs[-1]))
+        sub[floor_from:, c] |= floor[floor_from:, c]
+        got.append(c)
+    return got
+
+
 SERIES = [  # (label, unit, axis, mask_fn)
+    # None, not False, when the page has no red family: False has no .any()
     ("Treating Pressure", "MPa", "press",
-     lambda m, g, b: m.get("red", None) is not None and (m["red"] & (b >= g))),
-    ("Slurry Prop Conc", "kg/m3", "conc",
-     lambda m, g, b: m.get("red", None) is not None and (m["red"] & (g > b + 15))),
+     lambda m, g, b: None if m.get("red") is None else (m["red"] & (b >= g))),
+    ("Slurry Prop Conc", "kg/m3", "conc", _slurry_conc),
     ("BH Prop Conc", "kg/m3", "conc",
      lambda m, g, b: _bh_conc(m)),
     ("Slurry Rate", "m3/min", "rate",
@@ -637,6 +984,46 @@ def _deduce_conc(traced, notes):
     return {hidden: set(int(c) for c in got)}
 
 
+# The rate pen is painted FIRST: the legend runs Slurry Rate, Treating
+# Pressure, Backside Pressure, Slurry Proppant Concentration, Bottom-Hole
+# Proppant Concentration, and each is drawn over the ones before it. Through
+# the pad the rate is at zero on the floor, and so are both concentrations,
+# drawn over it — on 01242 p267 the green pen is not in the picture at all
+# through the whole pad, and Slurry Rate came out half empty where the page
+# reads zero (Carmine, #73/#74/#107). It is the same occlusion _deduce_conc
+# deduces for the conc pair, and the same deduction: curve_trace.fill_under,
+# whose walk past a hidden curve's drawn span runs only along a cover that
+# lies ON the floor, from an edge of the hidden curve that is on the floor
+# itself, so it can only ever put the rate at zero where a conc pen sits on
+# zero over it. The concentrations are the only covers asked; the pressure
+# pen also crosses the rate, but never rests on the floor through a pad.
+_RATE_COVERS = ("BH Prop Conc", "Slurry Prop Conc")
+
+
+def _deduce_rate(traced, notes):
+    """Slurry Rate from under the concentration pens at the floor.
+    -> {"Slurry Rate": set of deduced columns} or {}."""
+    hidden = "Slurry Rate"
+    if hidden not in traced:
+        return {}
+    hs, hp = traced[hidden][0], traced[hidden][1]
+    got, over = set(), []
+    for cover in _RATE_COVERS:
+        if cover not in traced:
+            continue
+        cs, cp = traced[cover][0], traced[cover][1]
+        cols = ct.fill_under(hs, hp, cs, cp, islands=False)   # fills hp in place
+        if cols:
+            got.update(int(c) for c in cols)
+            over.append(cover)
+    if not got:
+        return {}
+    notes.append(f"{hidden}: {len(got)} columns read from under "
+                 f"{' and '.join(over)} where the page paints them over it "
+                 f"and the two coincide — deduced, not traced")
+    return {hidden: got}
+
+
 def extract_image(img, sample_sec=1.0):
     """-> (samples, channels, info) from the treatment-plot image."""
     img = np.asarray(img).astype(int)
@@ -674,7 +1061,7 @@ def extract_image(img, sample_sec=1.0):
     # column by column before any of it is turned into readings — which is
     # what says which of the two the page paints over the other. See
     # _deduce_conc.
-    traced = {}
+    traced, tips, junks = {}, {}, {}
     for label, unit, axis, mask_fn in SERIES:
         cal = fits.get(axis)
         mask = mask_fn(masks, g, b)
@@ -690,8 +1077,36 @@ def extract_image(img, sample_sec=1.0):
         cov = float(sub.any(axis=0).mean())
         if cov < 0.05:
             continue
-        traced[label] = (sub, _clean_track(sub, ar.curve_positions(sub)), cov)
+        py = _clean_track(sub, ar.curve_positions(sub, bracketed=True))
+        _drop_lone_dots(py, sub)
+        traced[label] = (sub, py, cov)
+        tips[label] = _turn_tips(sub, py)
+        junks[label] = junk
+    # The chocolate's fall to zero and its floor stretch, read once every
+    # pen is traced: the stretch ends where the BH pen, painted over it,
+    # comes down onto the floor too (see _fall_to_floor).
+    _choc = "Slurry Prop Conc"
+    if _choc in traced:
+        dark = _slurry_conc_dark(masks, g, b)
+        if dark is not None:
+            sub, py, cov = traced[_choc]
+            warm = dark
+            for fam in ("red", "orange"):
+                if masks.get(fam) is not None:
+                    warm = warm | masks[fam]
+            dark = dark[y0:y1, x0:x1].copy()
+            warm = warm[y0:y1, x0:x1].copy()
+            if junks[_choc].any():
+                dark[:, junks[_choc]] = False
+                warm[:, junks[_choc]] = False
+            cover = traced.get("BH Prop Conc")
+            if _fall_to_floor(sub, py, dark, warm,
+                              None if cover is None else cover[1]):
+                traced[_choc] = (sub, py, float(sub.any(axis=0).mean()))
+                tips[_choc] = _turn_tips(sub, py)
     deduced_cols = _deduce_conc(traced, notes)
+    for k, v in _deduce_rate(traced, notes).items():
+        deduced_cols.setdefault(k, set()).update(v)
     for label, unit, axis, mask_fn in SERIES:
         if label not in traced:
             continue
@@ -706,7 +1121,19 @@ def extract_image(img, sample_sec=1.0):
         # No ink means no reading: np.interp with no left/right clamps to the
         # edge value, so every gap and both tails carried a flat invented line.
         # ct.resample blanks them instead (see curve_trace.resample).
-        v = ct.resample(samples, t_cols, vals)
+        # Each turn the column's one reading could not hold goes in beside
+        # it, a fraction of a column early or late (see _turn_tips), and ON a
+        # sample: between two samples the resample would shave the top off
+        # the very turn it is there to keep.
+        t_in, v_in = t_cols, vals
+        if tips.get(label):
+            step = float(tb)
+            t_in = np.concatenate([t_cols, [
+                np.round((t_cols[c] + side * TIP_OFFSET * step) / sample_sec)
+                * sample_sec for c, _r, side in tips[label]]])
+            v_in = np.concatenate([vals, [a + bb * (r + y0)
+                                          for _c, r, _s in tips[label]]])
+        v = ct.resample(samples, t_in, v_in)
         # This channel's axis read AT the plot frame's top and bottom edges —
         # the same two rows geom's v0/v1 quote. Ghost stretches the page
         # between those edges, so a curve drawn against this pair lands on its

@@ -241,3 +241,129 @@ class BracketedDip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class YellowPenTheKeyShows(unittest.TestCase):
+    """A yellow pressure pen riding ON the red one (2021: "Mainline 3" over
+    "Mainline"): its yellow is never clear of the orange blending between
+    them, so only the key says it is a pen (Carmine, #111, #664). Made-up
+    rows and colours in the families those pages gave."""
+
+    def page(self):
+        img = np.full((120, 300, 3), 255, np.uint8)
+        z = np.zeros(img.shape[:2], bool)
+        m = {"orange": z.copy(), "red": z.copy(), "green": z.copy()}
+        img[36, :] = (250, 200, 110)                     # yellow's soft edge
+        img[37:39, :] = (245, 232, 60)                   # the yellow pen
+        img[39, :] = (255, 150, 40)                      # the blend
+        img[40:43, :] = (141, 47, 0)                     # the red pen, dark
+        img[43, :] = (237, 96, 42)                       # its orange edge
+        img[80:83, :] = (224, 168, 112)                  # Btm Prop Conc, tan
+        for row in (36, 39, 43, 80, 81, 82):
+            m["orange"][row, :] = True
+        m["red"][40:43, :] = True
+        return img, m
+
+    def test_the_plot_alone_shows_no_pen(self):
+        img, m = self.page()
+        out = step1._drop_yellow_red_blend(dict(m), img, box=(0, 0, 300, 120))
+        self.assertTrue(np.array_equal(out["orange"], m["orange"]))
+
+    def test_with_the_key_the_pressures_orange_goes_and_the_pen_stays(self):
+        img, m = self.page()
+        out = step1._drop_yellow_red_blend(dict(m), img, box=(0, 0, 300, 120), legend=True)
+        self.assertFalse(out["orange"][30:50].any())
+        self.assertTrue(out["orange"][80:83].all())
+
+    def test_with_the_key_a_yellow_pen_alone_keeps_the_orange_beside_it(self):
+        img = np.full((120, 300, 3), 255, np.uint8)
+        z = np.zeros(img.shape[:2], bool)
+        m = {"orange": z.copy(), "red": z.copy(), "green": z.copy()}
+        img[10:13, :] = (220, 40, 20)                    # the red pen, far up
+        m["red"][10:13, :] = True
+        img[70:72, :] = (245, 232, 60)                   # a yellow pen alone,
+        img[73:76, :] = (224, 168, 112)                  # Btm Prop Conc along it
+        m["orange"][73:76, :] = True
+        out = step1._drop_yellow_red_blend(dict(m), img, box=(0, 0, 300, 120), legend=True)
+        self.assertTrue(out["orange"][73:76].all())
+
+    def test_how_a_pen_is_shown(self):
+        none = np.zeros((50, 100), bool)
+        wide = none.copy(); wide[10:12, :] = True
+        self.assertEqual(step1._pen_shown(wide, wide, False), "pure")
+        self.assertEqual(step1._pen_shown(wide, none, True), "key")
+        self.assertIsNone(step1._pen_shown(wide, none, False))
+        narrow = none.copy(); narrow[10:12, :10] = True
+        self.assertIsNone(step1._pen_shown(narrow, none, True))
+
+    def test_a_yellow_swatch_with_its_label_is_a_key(self):
+        img = np.full((300, 400, 3), 255, np.uint8)
+        box = (40, 10, 380, 200)
+        img[240:248, 60:68] = (255, 250, 90)             # the swatch
+        img[241:247, 72:130] = (30, 30, 30)              # its label
+        self.assertTrue(step1._legend_yellow(img, box))
+        img[241:247, 72:130] = 255                       # no label
+        self.assertFalse(step1._legend_yellow(img, box))
+
+
+class LeapsOntoAnotherPen(unittest.TestCase):
+    """Btm Prop Conc hidden under Prop Conc leaves only the pressure pen's
+    orange edge in its column, and the trace leapt onto it for a minute and
+    back (2022, 01234 p100; 00815 p106, #737). Made-up rows."""
+
+    def chart(self):
+        h, w = 200, 300
+        other = np.zeros((h, w), bool)
+        other[18:23, :] = True                           # the pressure pen
+        py = np.full(w, np.nan)
+        py[:120] = 150.0                                 # the curve
+        py[180:] = 140.0
+        return py, other
+
+    def test_a_short_leap_onto_the_pen_goes(self):
+        py, other = self.chart()
+        py[130:134] = 20.0
+        py[137:140] = 21.0                               # a second piece of it
+        out = step1._drop_leaps_onto_pens(py, other)
+        self.assertTrue(np.isnan(out[130:140]).all())
+        self.assertTrue(np.isfinite(out[:120]).all() and np.isfinite(out[180:]).all())
+
+    def test_a_leap_onto_nothing_stays(self):
+        py, other = self.chart()
+        py[130:134] = 80.0                               # no pen there
+        out = step1._drop_leaps_onto_pens(py, other)
+        self.assertTrue(np.isfinite(out[130:134]).all())
+
+    def test_the_curve_climbing_onto_the_pen_to_stay_is_kept(self):
+        py, other = self.chart()
+        py[120:] = 20.0                                  # a long run up there
+        out = step1._drop_leaps_onto_pens(py, other)
+        self.assertTrue(np.isfinite(out[120:]).all())
+
+    def test_a_fall_to_the_floor_at_the_end_stays(self):
+        h, w = 200, 300
+        other = np.zeros((h, w), bool)
+        other[196:200, :] = True                         # other pens at zero
+        py = np.full(w, np.nan)
+        py[:280] = 100.0
+        py[282:292] = 198.0                              # the stage ends
+        out = step1._drop_leaps_onto_pens(py, other)
+        self.assertTrue(np.isfinite(out[282:292]).all())
+
+    def test_its_own_ink_in_another_family_is_no_pen(self):
+        py, other = self.chart()
+        py[130:134] = 80.0
+        other[78:83, 130:134] = True                     # the tan pen, in red too
+        own = np.zeros_like(other)
+        own[78:83, 130:134] = True
+        out = step1._drop_leaps_onto_pens(py, other, own=own)
+        self.assertTrue(np.isfinite(out[130:134]).all())
+        out = step1._drop_leaps_onto_pens(py, other)
+        self.assertTrue(np.isnan(out[130:134]).all())
+
+    def test_a_small_step_is_not_a_leap(self):
+        py, other = self.chart()
+        other[128:133, :] = True
+        py[130:134] = 130.0                              # 20 rows: a step
+        out = step1._drop_leaps_onto_pens(py, other)
+        self.assertTrue(np.isfinite(out[130:134]).all())

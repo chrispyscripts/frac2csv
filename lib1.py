@@ -31,6 +31,11 @@ FRAME_FIT_TOL = 75
 GRID_SNAP_TOL = 0.2
 EDGE_SNAP_TOL = 0.45
 
+# How far past its plot's frame, along the value axis, a curve's ink may lie
+# and still be read: a pen pinned to the frame is centred on it and is under
+# two points wide.
+FRAME_INK_SLACK = 2.0
+
 
 # Liberty writes the stage token two ways: "Stage 13" on most filings and
 # "STG 1" on the newer ones (01397/01398 title theirs "Upper Montney - STG 1").
@@ -49,6 +54,161 @@ _STAGE = r"(?i:Stage|STG)"
 # would drift the moment either changed.
 _STAGE_TOKEN = (rf"{_STAGE}\s+((?:[A-Z]{{2,4}}\s+)?\d+[A-Za-z]?"
                 r"(?:\s*-\s*[A-Z]{2,4})?(?:[ \t]*[A-Z]{2,4})?)\b()")
+
+
+# The CHART's title, as against the report's page header. A Liberty sheet
+# prints the stage twice: the report header across the top in small type
+# ("<well> Stage N") and the chart's own title in large type ("<zone> - Stage
+# N <tag>"). The header comes first in the text, so the stage was read off it
+# and whatever the title adds was lost — and with it the difference between
+# two charts of one stage: 00517 p181 (#844) and p163 (#843), 00521 p166
+# (#835), 01409 p127 (#541) all lost their tag. Where the second chart's
+# header ALSO says plain "Stage N" while its title says "Stage NA", both
+# charts filed under "N" and fused into one, which is how 00519 p166 (#832)
+# and 00521 p162 (#834) "did not get" their A charts at all.
+#
+# The title's whole tail after the number belongs to the name, as printed —
+# spaced or not, capitals or words ("N <Two Words>", "N<TAG>"): on the title
+# line there is nothing else for it to be. Words only, a short run of them,
+# and at most a closing number ("Attempt 2"); a decimal ("N.1") or a long run
+# is not a name and the bare token stands.
+_TITLE_STAGE = re.compile(
+    rf"{_STAGE}\s+((?:[A-Z]{{2,4}}\s+)?(\d+)[A-Za-z]?)(.*)$")
+_TITLE_TAIL = re.compile(r"[ \t]*-?[ \t]*[A-Za-z][A-Za-z\-]*"
+                         r"(?:[ \t]+[A-Za-z][A-Za-z\-]*)*(?:[ \t]+\d{1,2})?[ \t]*")
+_TITLE_OF_N = re.compile(rf"{_STAGE}\s+[A-Za-z0-9][A-Za-z0-9\- ]*?\s+of\s+\d+",
+                         re.I)
+# A title that names no stage at all, only what the stage was — 00517 p147
+# titles its stage "<zone> - <TAG WORDS>" under a header that says "Stage N"
+# (#842). Read as a tag in the stage's place, and held to the shape of one:
+# capitals only, as the module's other tags are ("HRF", "PW"), so ordinary
+# words in a title can never become part of a stage name.
+_TITLE_TAG = re.compile(r"[A-Z]{2,8}(?: [A-Z]{2,8}){0,2}")
+
+
+def _attempt(part):
+    """'II' / '2' -> 'Attempt 2' — Carmine's naming for a Part I/II chart."""
+    roman = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5}
+    n = roman.get(part.lower()) or (int(part) if part.isdigit() else None)
+    return f"Attempt {n}" if n else f"Attempt {part}"
+
+
+def _text_lines(page):
+    """[(size, text)] — each line the page prints, and how big.
+
+    From the text layer, a line's size is its largest span's font size, and
+    pieces of one line at one size are joined: 00523 p142 prints its title as
+    "<zone> - Stage 7" and a separate "-HRF" run on the same baseline. From
+    OCR (a page with no text of its own) the size is the height of the words'
+    boxes in the render, which ranks lines the same way.
+    """
+    try:
+        if len(page.get_text().strip()) > _OCR_TEXT_MIN:
+            return _layer_lines(page)
+        if ocr_labels.available():
+            return _ocr_lines(page)
+    except Exception:
+        pass
+    return []
+
+
+def _layer_lines(page):
+    pieces = []
+    for block in page.get_text("dict")["blocks"]:
+        for line in block.get("lines", []):
+            spans = [s for s in line["spans"] if s["text"].strip()]
+            if not spans:
+                continue
+            size = round(max(s["size"] for s in spans), 1)
+            text = " ".join("".join(s["text"] for s in spans).split())
+            dx, dy = line.get("dir", (1.0, 0.0))
+            x0, y0, x1, y1 = line["bbox"]
+            if abs(dx) >= abs(dy):
+                sg = 1 if dx >= 0 else -1
+                a0, a1, lo, hi = sorted((x0 * sg, x1 * sg)) + [y0, y1]
+            else:
+                sg = 1 if dy >= 0 else -1
+                a0, a1, lo, hi = sorted((y0 * sg, y1 * sg)) + [x0, x1]
+            pieces.append([size, (round(dx), round(dy)), a0, a1, lo, hi, text])
+    pieces.sort(key=lambda p: p[2])
+    lines = []
+    for p in pieces:
+        for q in lines:
+            over = min(q[5], p[5]) - max(q[4], p[4])
+            if q[0] == p[0] and q[1] == p[1] and \
+                    over >= 0.5 * min(q[5] - q[4], p[5] - p[4]) and \
+                    -1.0 <= p[2] - q[3] <= p[0]:
+                q[3], q[6] = p[3], q[6] + " " + p[6]
+                break
+        else:
+            lines.append(list(p))
+    return [(q[0], q[6]) for q in lines]
+
+
+def _ocr_lines(page):
+    groups = defaultdict(list)
+    for w in ocr_labels.words(page):
+        if (w.get("text") or "").strip():
+            groups[w["line"]].append(w)
+    out = []
+    for ws in groups.values():
+        ws.sort(key=lambda w: w["i"])
+        boxes = [w["rbox"] for w in ws]
+        cx = [(b[0] + b[2]) / 2 for b in boxes]
+        cy = [(b[1] + b[3]) / 2 for b in boxes]
+        along_x = len(ws) < 2 or max(cx) - min(cx) >= max(cy) - min(cy)
+        hs = sorted((b[3] - b[1]) if along_x else (b[2] - b[0]) for b in boxes)
+        if len(ws) == 1:
+            hs = [min(boxes[0][2] - boxes[0][0], boxes[0][3] - boxes[0][1])]
+        out.append((round(hs[len(hs) // 2], 1),
+                    " ".join(w["text"].strip() for w in ws)))
+    return out
+
+
+def _stage_from_title(lines, stage):
+    """The stage as read off the whole page -> the chart title's name for it.
+
+    Only ever ADDS to what was read: the title's suffix or prefix on the same
+    stage number, or a tag the title prints in the stage's place. Where the
+    header and the title disagree on the NUMBER, or the title is the "Stage N
+    of M" form the page read already, the stage is left exactly as it was.
+    The number keeps the form it was read in ("1" against a title's "01").
+    """
+    if not stage or not lines:
+        return stage
+    # the title is the BIGGEST text on the sheet — the header names a stage
+    # too, and is exactly what must not be taken for it
+    top = max(sz for sz, _ in lines)
+    title = [ln for sz, ln in sorted(lines, key=lambda sl: -sl[0])
+             if sz >= 0.8 * top]
+    found = None
+    for line in title:
+        if _TITLE_OF_N.search(line):
+            return stage
+        found = _TITLE_STAGE.search(line)
+        if found:
+            break
+    if found is None:
+        for line in title:
+            if " - " in line:
+                tag = line.rsplit(" - ", 1)[1].strip()
+                if _TITLE_TAG.fullmatch(tag):
+                    return f"{stage} {tag}"
+        return stage
+    head, num, tail = found.group(1), found.group(2), found.group(3)
+    read = re.search(r"\d+", stage)
+    if read is None or int(read.group()) != int(num):
+        return stage
+    if not (_TITLE_TAIL.fullmatch(tail) and len(tail.split()) <= 4
+            and len(tail.strip()) <= 30):
+        tail = ""
+    part = re.fullmatch(r"\s*Part\s+(\w+)\s*", tail, re.I)
+    if part:
+        tail = " " + _attempt(part.group(1))
+    name = " ".join((head + tail).split())
+    if not re.search(r"[A-Za-z]", name):
+        return stage                       # the title adds nothing
+    return name.replace(num, read.group(), 1)
 
 
 # The company renamed. Filings before it print "Liberty Oilfield Services LLC"
@@ -152,7 +312,7 @@ def _spans(page):
         out.append({"t": t, "cx": (r.x0 + r.x1) / 2, "cy": (r.y0 + r.y1) / 2,
                     "color": (max(tally.items(), key=lambda kv: kv[1])[0]
                               if tally else 0),
-                    "ocr": True})
+                    "ocr": True, "rbox": w.get("rbox")})
     return out
 
 
@@ -260,6 +420,7 @@ def _ocr_legend_spans(spans):
             continue
         by[s_["color"]].append(s_)
     out = []
+    unitless = []
     for colour, items in by.items():
         if len(items) < 2:
             continue
@@ -316,14 +477,42 @@ def _ocr_legend_spans(spans):
         words = [x["t"] for x in items]
         cut = next((i for i, w in enumerate(words)
                     if any(ch in w for ch in "(){}[]/")), None)
-        if cut is None or cut == 0:
+        if cut is None:
+            unitless.append((colour, items, words))
+            continue
+        if cut == 0:
             continue
         name = " ".join(words[:cut]).strip()
         unit = _fix_unit(" ".join(words[cut:]))
         if len(name) < 3 or not unit:
             continue
         out.append({"t": f"{name} ({unit})", "cx": items[0]["cx"],
-                    "cy": items[0]["cy"], "color": colour, "ocr": True})
+                    "cy": items[0]["cy"], "color": colour, "ocr": True,
+                    "rboxes": [x.get("rbox") for x in items]})
+    # An entry whose UNIT did not read. 01004 p157 and p179 print "GORV
+    # Pressure (MPa)" and OCR returns the name on its row and the bracket as
+    # two letters of junk a line off it, so the row had no bracket to cut at
+    # and the entry was dropped: the curve was traced and never named, and
+    # GORV never reached the CSV (#691, #713). The page says what the unit
+    # is — another entry of the same KIND, "Treating Pressure (MPa)", printed
+    # whole in the same legend — so the name takes that entry's unit. Only a
+    # name that is one of the printed channel names, and only when every
+    # entry of its kind agrees on one unit; anything else stays dropped.
+    for colour, items, words in unitless:
+        name = _snap_name(" ".join(words).strip())
+        if name not in _CANON_NAMES:
+            continue
+        kind = name.split()[-1].lower()
+        units = set()
+        for o in out:
+            m = re.fullmatch(r"(.+?)\s*\(([^)]+)\)", o["t"])
+            if m and (_snap_name(m.group(1)).split() or [""])[-1].lower() == kind:
+                units.add(m.group(2))
+        if len(units) != 1:
+            continue
+        out.append({"t": f"{name} ({units.pop()})", "cx": items[0]["cx"],
+                    "cy": items[0]["cy"], "color": colour, "ocr": True,
+                    "rboxes": [x.get("rbox") for x in items]})
     return out
 
 
@@ -990,6 +1179,86 @@ def _resolve_lost_letter(named):
     named[amb[0]]["name"] = "BH Prop Conc" if wh else "WH Prop Conc"
 
 
+# A legend word OCR did not return at all. 00915 p110 and p114 print "BH Prop
+# Conc (kg/m3)" in light green under the dark-green "Prop Conc (kg/m3)", and
+# the whole-page read never returns the "BH": light green on white is nearly
+# white once the page is grey, and a two-letter word is the first thing
+# tesseract gives up. Both entries then read "Prop Conc", and the second
+# reached the CSV as "Prop Conc #2" (#694, #706).
+#
+# The word is on the page, and it reads at once when the entry's line is
+# rendered alone in the entry's OWN ink — every other colour, the faint
+# gridlines and the neighbouring rows dropped to white. So when two entries
+# of one plot come out with the same name, each is read again that way, and
+# a name that then reads as a different printed channel name is the one the
+# sheet prints. Nothing is inferred: what is not read stays as it was, and
+# the clash is still numbered below.
+_REREAD_DPI = 400
+_REREAD_INK = 60          # per-channel distance from the entry's colour
+
+
+def _reread_entry(page, colour, rboxes):
+    """The legend entry's line read alone in its own ink -> its NAME, or ''.
+
+    `rboxes` are the entry's words in the OCR render (ocr_labels.DPI), where
+    the page is upright. A line that does not run along the render's x is
+    left alone rather than read sideways."""
+    boxes = [b for b in (rboxes or []) if b]
+    if len(boxes) < 2 or not ocr_labels.available():
+        return ""
+    cx = [(b[0] + b[2]) / 2 for b in boxes]
+    cy = [(b[1] + b[3]) / 2 for b in boxes]
+    if max(cx) - min(cx) < max(cy) - min(cy):
+        return ""
+    y0 = sorted(b[1] for b in boxes)[len(boxes) // 2]
+    y1 = sorted(b[3] for b in boxes)[len(boxes) // 2]
+    h = y1 - y0
+    # a lost word can only be BEFORE the first one read or after the last;
+    # three line-heights is room for a short one either side
+    x0 = min(b[0] for b in boxes) - 3 * h
+    x1 = max(b[2] for b in boxes) + h
+    try:
+        pix = page.get_pixmap(dpi=_REREAD_DPI)
+        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+            pix.height, pix.width, pix.n)[..., :3].astype(int)
+        k = _REREAD_DPI / ocr_labels.DPI
+        crop = img[max(0, int(y0 * k)):int(y1 * k),
+                   max(0, int(x0 * k)):int(x1 * k)]
+        rgb = np.array([(colour >> 16) & 255, (colour >> 8) & 255,
+                        colour & 255])
+        ink = np.abs(crop - rgb).max(axis=2) < _REREAD_INK
+        if not ink.any():
+            return ""
+        im = np.full((ink.shape[0] + 60, ink.shape[1] + 60, 3), 255, np.uint8)
+        im[30:-30, 30:-30][ink] = 0
+        txt = ocr_labels.ar.ocr_line(im.astype(int), psm=7)
+    except Exception:
+        return ""
+    words = []
+    for w in txt.split():
+        if any(ch in w for ch in "(){}[]/"):
+            break
+        if re.fullmatch(r"[A-Za-z]+", w):
+            words.append(w)
+    return " ".join(words)
+
+
+def _reread_clashes(page, named):
+    """Re-read, in place, entries of one plot that came out with one name."""
+    seen = defaultdict(list)
+    for key, v in named.items():
+        seen[(key[1], v["name"])].append(key)
+    for (_pi, name), keys in seen.items():
+        if len(keys) < 2:
+            continue
+        for key in keys:
+            got = _snap_name(_reread_entry(page, key[0],
+                                           named[key].get("rboxes")))
+            taken = {v["name"] for k, v in named.items() if k[1] == _pi}
+            if got in _CANON_NAMES and got != name and got not in taken:
+                named[key]["name"] = got
+
+
 def _clean_name(name):
     """Drop a leading wellbore/leg prefix like 'B: ' or 'B :' so the curve
     name matches Carmine's alias table (e.g. 'B: Treating Pressure')."""
@@ -1174,6 +1443,60 @@ def _drop_a_lost_digit(pts, grid):
     return keep[0] if len(keep) == 1 else pts
 
 
+def _drop_a_misread(pts):
+    """Drop the ONE tick label OCR misread outright -> pts unchanged.
+
+    01004 p157 prints its proppant ladder stepping evenly down to 0, and OCR
+    returns that bottom 0 as a two-digit number (#713). Five or more labels
+    go into the fit unquestioned, so the misread was fitted at the axis zero
+    and became the axis' floor: the whole curve was clipped up to it where
+    the chart draws it flat on zero.
+
+    The other labels are the evidence, as in _drop_a_lost_digit: they step
+    evenly in value and in position, so they are an axis, and the label left
+    out is not a rung of it — it falls a quarter of a step off the ladder.
+    Exactly one such label, or nothing changes. A label that IS a rung (the
+    zero printed a little off its line, as every bottom label is) is kept.
+    """
+    if len(pts) < 5 or _even_run(pts):
+        return pts
+    keep = []
+    for i in range(len(pts)):
+        rest = pts[:i] + pts[i + 1:]
+        if not _even_run(rest):
+            continue
+        q = sorted(rest, key=lambda p: p[1])
+        dv = sorted(b[0] - a[0] for a, b in zip(q, q[1:]))
+        step = dv[len(dv) // 2]
+        k = (pts[i][0] - q[0][0]) / step
+        if abs(k - round(k)) > 0.1:
+            keep.append(rest)
+    return keep[0] if len(keep) == 1 else pts
+
+
+def _ocr_floor(vals, lo_v):
+    """The floor of an OCR'd ladder whose lowest label read is lo_v > 0.
+
+    If the ladder's step divides the lowest label, zero is on this axis and
+    its label was simply not read (see the call site) -> 0.0, else lo_v.
+
+    ...and the same when OCR has blurred the labels by a fraction: 01004
+    p157's concentration ladder reads two of its labels with a trailing 0
+    read as 6, so no step divides the lowest label exactly, though every one
+    of them sits on the ladder's step to within a third of a percent (#713).
+    """
+    steps = sorted({round(abs(vals[i] - vals[i - 1]), 6)
+                    for i in range(1, len(vals))} - {0.0})
+    if not steps:
+        return lo_v
+    if abs(lo_v % steps[0]) < 1e-6:
+        return 0.0
+    r = lo_v / steps[len(steps) // 2]
+    if round(r) >= 1 and abs(r - round(r)) <= 0.02:
+        return 0.0
+    return lo_v
+
+
 def _stamp(t):
     """Absolute seconds -> ('YYYY-MM-DD', 'HH:MM:SS'), ROUNDED to the second.
 
@@ -1196,6 +1519,149 @@ def _stamp(t):
     s = n % 86400
     return (f"{d.year:04d}-{d.month:02d}-{d.day:02d}",
             f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}")
+
+
+def _ruled(d):
+    """True for a drawing that can be a RULE — a gridline or a frame edge —
+    rather than a curve.
+
+    The gridline tests in extract_page ask only for a stroke that is thin one
+    way and long the other, and a curve that holds a value for a while passes
+    that test too: a flat Hydr Pressure or GORV trace, a proppant curve lying
+    on zero, a pressure falling straight down at shut-in. Every rule the
+    template draws is ONE segment (checked over every Liberty chart page in
+    the flag set: frame and grid alike are single-item paths), while a curve
+    is a polyline of hundreds. A curve taken for a gridline sits a few points
+    from a real one, collapses the snap tolerance (which is taken off the
+    SMALLEST gap) to nothing, and every tick label on the page is then fitted
+    where it is printed rather than on its line: on 01803 p440 four of six
+    axes came out a few percent off their printed range, every curve shifted
+    with them (Carmine, #523), and 00494 p223 the same (#571)."""
+    return len(d.get("items") or ()) <= 2
+
+
+# How far apart, in points, the label-to-gridline offsets of one ladder may
+# be and still count as ONE offset. See _snap_ladder.
+LADDER_SNAP_SPREAD = 2.0
+
+
+def _snap_ladder(anchors, grid, tol):
+    """[(value, pos)] tick labels -> the same, each moved onto its gridline.
+
+    A label is snapped to the nearest gridline within `tol` — the original
+    rule, label by label. That is not enough where Liberty STACKS the labels
+    of several axes on one gridline: 01803 p440 prints three colours of
+    label at every line, the middle one on it and the other two pushed a
+    whole text row above and below. The outer rows sit just under half a
+    grid step off their line, at the very edge of the tolerance, so some of
+    a row's labels snapped and some did not — and a ladder half-snapped is
+    worse than one not snapped at all.
+
+    A stacked row is still offset from its lines by ONE constant amount, so
+    when every label of the ladder lands the same distance from its nearest
+    line (within LADDER_SNAP_SPREAD), the whole ladder is snapped together.
+    The nearest line is always under half a grid step away, so a ladder that
+    sits halfway between lines (nearest flipping above and below) disagrees
+    with itself and is left alone.
+
+    The result is kept only when it stays one-to-one and ordered."""
+    if not grid or tol <= 0:
+        return anchors
+    near = [min(grid, key=lambda g: abs(g - x)) for _v, x in anchors]
+    snapped = [(v, g if abs(g - x) <= tol else x)
+               for (v, x), g in zip(anchors, near)]
+    offs = [g - x for (_v, x), g in zip(anchors, near)]
+    if len(anchors) >= 3 and any(abs(o) > tol for o in offs) and \
+            max(offs) - min(offs) <= LADDER_SNAP_SPREAD:
+        snapped = [(v, g) for (v, _x), g in zip(anchors, near)]
+    xs = [x for _, x in snapped]
+    if len(set(xs)) == len(xs) and \
+            (sorted(xs) == xs or sorted(xs, reverse=True) == xs):
+        return snapped
+    return anchors
+
+
+# A one-vertex excursion at least this many points tall is a spike worth
+# asking _hidden_spikes about; anything smaller is ordinary curve noise.
+SPIKE_MIN_PT = 8.0
+
+
+def _hidden_spikes(draws, di, color_int, horizontal):
+    """{(value_pos, time_pos)} — the vertices of draws[di] that are one-sample
+    spikes PAINTED OVER by a later stroke in another colour.
+
+    A logger dropout writes one zero into every channel at once, and Liberty
+    draws each channel's dropout as a one-vertex spike to the axis floor. The
+    page paints its series in legend order, so where a later curve carries
+    the same dropout, its spike lands exactly on top of the earlier one and
+    hides it: 00313 p198 draws Treating Pressure, then the rate, then GORV,
+    and GORV's drop to zero is the only one a reader can see. The red one
+    under it was still read, and Treating Pressure came out falling to zero
+    and back for a few seconds on a chart that shows nothing of the kind,
+    exactly where the GORV spike stands (Carmine, #544).
+
+    The rule is the page's own: what is painted over is not on the sheet. A
+    vertex is dropped only when it is a spike (both neighbouring segments
+    leave it the same way, SPIKE_MIN_PT or more) and BOTH of those segments
+    lie, end to end, under a later stroke of another colour — within half
+    that stroke's pen width along the time axis, across the full height of
+    the spike. The curve is then read straight across, which is what the
+    page shows. A spike the page leaves visible is never touched."""
+    d = draws[di]
+    if d.get("color") is None or d["type"] not in ("s", "fs"):
+        return set()
+    its = d["items"]
+
+    def vt(p):                        # (value position, time position)
+        return (p.y, p.x) if horizontal else (p.x, p.y)
+
+    cands = []
+    for k in range(len(its) - 1):
+        a, b = its[k], its[k + 1]
+        if a[0] != "l" or b[0] != "l":
+            continue
+        p0, p1, q1, p2 = vt(a[1]), vt(a[2]), vt(b[1]), vt(b[2])
+        if abs(p1[0] - q1[0]) > 0.01 or abs(p1[1] - q1[1]) > 0.01:
+            continue                  # not one polyline here
+        d1, d2 = p1[0] - p0[0], p1[0] - p2[0]
+        if d1 * d2 > 0 and min(abs(d1), abs(d2)) >= SPIKE_MIN_PT:
+            cands.append((p0, p1, p2))
+    if not cands:
+        return set()
+    covers = []
+    for e in draws[di + 1:]:
+        c = e.get("color")
+        if c is None or e["type"] not in ("s", "fs") or _close(c, color_int):
+            continue
+        half = (e.get("width") or 0) / 2
+        for it in e["items"]:
+            if it[0] != "l":
+                continue
+            u, v = vt(it[1]), vt(it[2])
+            if abs(u[0] - v[0]) >= SPIKE_MIN_PT:
+                covers.append((u, v, half))
+
+    def under(p, q):
+        """segment p-q lies under one cover stroke, end to end"""
+        for u, v, half in covers:
+            lo, hi = min(u[0], v[0]), max(u[0], v[0])
+            if not (lo - 0.5 <= min(p[0], q[0]) and max(p[0], q[0]) <= hi + 0.5):
+                continue
+            ok = True
+            for w in (p, q):
+                f = (w[0] - u[0]) / (v[0] - u[0])
+                if abs(u[1] + f * (v[1] - u[1]) - w[1]) > half:
+                    ok = False
+                    break
+            if ok:
+                return True
+        return False
+
+    out = set()
+    for p0, p1, p2 in cands:
+        if under(p0, p1) and under(p1, p2):
+            out.add((round(p1[0], 3), round(p1[1], 3)))
+    return out
 
 
 def _value_panels(page, horizontal):
@@ -1249,6 +1715,55 @@ def _value_panels(page, horizontal):
     return bands if len(bands) > 1 else []
 
 
+def _panel_clocks(page, spans, horizontal, panels):
+    """{panel: ((ta, tb), (t_lo, t_hi))} — each stacked plot's own time axis,
+    or {} when the page holds one plot or its plots share one clock.
+
+    _value_panels separates two plots' INK, but the time axis was still read
+    off every clock label on the page at once. FracPro's two-plot Liberty
+    sheet does not share a clock between them: on 00748 p156 the chemicals
+    plot starts half an hour after the treatment plot above it and ends a
+    few minutes later, the two label rows sit at the same positions along
+    the time axis, and one fit through both put every curve several minutes
+    late and moved the window's start off the frame (Carmine, #685).
+
+    Each plot is read the way a one-plot page is — its own clock labels (the
+    row under its frame), its own frame edges and its own time gridlines —
+    and the answer is used only when EVERY plot gets a clock with a window,
+    and they disagree. Plots that agree keep the page-wide fit they had."""
+    if len(panels) < 2:
+        return {}
+    vrules, trules = [], []
+    for d in page.get_drawings():
+        if d.get("color") is None or d["type"] not in ("s", "fs") \
+                or not _ruled(d):
+            continue
+        r = d["rect"]
+        gx0, gy0, gx1, gy1 = (r.y0, r.x0, r.y1, r.x1) if horizontal \
+            else (r.x0, r.y0, r.x1, r.y1)
+        if abs(gx1 - gx0) < 0.5 and (gy1 - gy0) > 100:
+            vrules.append(((gx0 + gx1) / 2, gy0, gy1))
+        if abs(gy1 - gy0) < 0.5 and (gx1 - gx0) > 100:
+            trules.append((round((gy0 + gy1) / 2, 2), (gx0 + gx1) / 2))
+    out = {}
+    for i in range(len(panels)):
+        own = [s for s in spans if _panel_of(s.get("cx"), panels) == i]
+        edges = [(g0, g1) for x, g0, g1 in vrules
+                 if _panel_of(x, panels) == i]
+        frame = (min(e[0] for e in edges), max(e[1] for e in edges)) \
+            if edges else None
+        grid = sorted({t for t, v in trules if _panel_of(v, panels) == i})
+        fit, _date, win = _time_axis(own, frame, grid)
+        if fit is None or win is None:
+            return {}
+        out[i] = (fit, win)
+    wins = [w for _f, w in out.values()]
+    if all(abs(w[0] - wins[0][0]) <= FRAME_FIT_TOL and
+           abs(w[1] - wins[0][1]) <= FRAME_FIT_TOL for w in wins):
+        return {}
+    return out
+
+
 def _panel_of(v, panels):
     """Which panel a value-axis position belongs to — the nearest one, so ink
     running past the outermost gridline to the frame edge still counts.
@@ -1276,7 +1791,7 @@ def extract_page(page, sample_sec=1.0):
     t_edges = []
     for d in page.get_drawings():
         c = d.get("color")
-        if c is None or d["type"] not in ("s", "fs"):
+        if c is None or d["type"] not in ("s", "fs") or not _ruled(d):
             continue
         r = d["rect"]
         gx0, gy0, gx1, gy1 = (r.y0, r.x0, r.y1, r.x1) if horizontal \
@@ -1290,9 +1805,10 @@ def extract_page(page, sample_sec=1.0):
     # the interior labels when validating the frame fit
     time_grid = []
     frame_edges = []
+    plot_rules = []
     for d in page.get_drawings():
         c = d.get("color")
-        if c is None or d["type"] not in ("s", "fs"):
+        if c is None or d["type"] not in ("s", "fs") or not _ruled(d):
             continue
         r = d["rect"]
         gx0, gy0, gx1, gy1 = (r.y0, r.x0, r.y1, r.x1) if horizontal \
@@ -1306,12 +1822,16 @@ def extract_page(page, sample_sec=1.0):
             # zero label belongs to.
             frame_edges.append(round(gx0, 2))
             frame_edges.append(round(gx1, 2))
+            plot_rules.append((gx0, gx1))
     time_grid = sorted(set(time_grid))
     frame_edges = sorted(set(frame_edges))
     tfit, date, frame_win = _time_axis(spans, time_frame, time_grid)
     if tfit is None:
         raise ValueError("lib1: time labels not found")
     ta, tb = tfit
+    # One clock per PLOT where the page stacks two. See _panel_clocks.
+    panel_clock = _panel_clocks(page, spans, horizontal,
+                                _value_panels(page, horizontal))
 
     # Two plots on one page share the red pen, so colour alone does not say
     # which curve a path is. _value_panels already stopped the chemical plot's
@@ -1354,11 +1874,12 @@ def extract_page(page, sample_sec=1.0):
             # WHICH plot on the page this series belongs to.
             named.setdefault((s["color"], _panel_of(s.get("cx"), panels)),
                              {"name": _nm, "unit": m.group(2).strip(),
-                              "at": s.get("cx")})
+                              "at": s.get("cx"), "rboxes": s.get("rboxes")})
     # OCR pages only: a page with a text layer reads the leading letter it
     # prints, so there is nothing here to resolve and nothing may move.
     if any(x.get("ocr") for x in spans):
         _resolve_lost_letter(named)
+        _reread_clashes(page, named)
     # a black series (e.g. a chemical CONC drawn in black) shares ink with
     # axes/grid, so all black curves are indistinguishable — accept one only
     # when the page has EXACTLY one black-named series (else they'd merge into
@@ -1447,7 +1968,7 @@ def extract_page(page, sample_sec=1.0):
     grid_xs = []
     for d in page.get_drawings():
         c = d.get("color")
-        if c is None or d["type"] not in ("s", "fs"):
+        if c is None or d["type"] not in ("s", "fs") or not _ruled(d):
             continue
         r = d["rect"]
         gx0, gy0, gx1, gy1 = (r.y0, r.x0, r.y1, r.x1) if horizontal \
@@ -1486,7 +2007,8 @@ def extract_page(page, sample_sec=1.0):
         # truncated. It is not enough to let the rules below refuse the
         # ladder: on a four-label axis they do not refuse it, they fit
         # through the bad label (00919 p143, #708).
-        ticks = {c: _drop_a_lost_digit(v, _grid) for c, v in ticks.items()}
+        ticks = {c: _drop_a_misread(_drop_a_lost_digit(v, _grid))
+                 for c, v in ticks.items()}
     for _key, pts in ticks.items():
         if len(pts) < 4 and not (_ocr_page and (_arith_ladder(pts)
                                                 or _pair_on_the_grid(pts, _grid))):
@@ -1496,17 +2018,8 @@ def extract_page(page, sample_sec=1.0):
         side = [p for p in pts if p[2] < split] or pts
         if len(side) < 3:
             side = pts
-        anchors = [(v, x) for v, x, _ in side]
-        if grid_xs and snap_tol > 0:
-            snapped = []
-            for v, x in anchors:
-                g = min(grid_xs, key=lambda gx: abs(gx - x))
-                snapped.append((v, g if abs(g - x) <= snap_tol else x))
-            # only trust the snap when it stays one-to-one and ordered
-            xs = [x for _, x in snapped]
-            if len(set(xs)) == len(xs) and \
-                    (sorted(xs) == xs or sorted(xs, reverse=True) == xs):
-                anchors = snapped
+        anchors = _snap_ladder([(v, x) for v, x, _ in side], grid_xs,
+                               snap_tol)
         a, b = _fit(anchors)
         if abs(b) > 1e-9:
             vals = [v for v, _, _ in pts]
@@ -1524,10 +2037,7 @@ def extract_page(page, sample_sec=1.0):
             # were simply not read. Extend to it rather than clip against a
             # floor the chart does not have.
             if any(x.get("ocr") for x in spans) and lo_v > 0:
-                steps = sorted({round(abs(vals[i] - vals[i - 1]), 6)
-                                for i in range(1, len(vals))} - {0.0})
-                if steps and abs(lo_v % steps[0]) < 1e-6:
-                    lo_v = 0.0
+                lo_v = _ocr_floor(vals, lo_v)
             fits[_key] = (a, b, lo_v, hi_v)
     if not named or not fits:
         raise ValueError("lib1: legend or tick rows not found")
@@ -1575,9 +2085,15 @@ def extract_page(page, sample_sec=1.0):
         stage = " ".join(m.group(1).split())
         part = m.group(2)
         if part:
-            roman = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5}
-            n = roman.get(part.lower()) or (int(part) if part.isdigit() else None)
-            stage += f" Attempt {n}" if n else f" Attempt {part}"
+            stage += " " + _attempt(part)
+        # ...and then what the chart's own title adds to it (see
+        # _TITLE_STAGE): the header is matched first above, and on a page
+        # whose header says "Stage N" and whose title says "Stage N <tag>"
+        # that was the whole of the label.
+        try:
+            stage = _stage_from_title(_text_lines(page), stage)
+        except Exception:
+            pass
         meta.stage = stage
     first = text.strip().splitlines()[0].strip() if text.strip() else ""
     m = re.search(r"^(.*?)\s+Stage\s+", first, re.I)
@@ -1623,6 +2139,20 @@ def extract_page(page, sample_sec=1.0):
     else:
         y_lo, y_hi = min(tl_cy) - 10, max(tl_cy) + 10
 
+    # each plot's value extent, off the ends of its own time gridlines. The
+    # MEDIAN ends, as halliburton_ifs takes them: every gridline runs the
+    # frame's full height, and one rule that does not (a border, a marker
+    # stem) must not move it.
+    _by_plot = defaultdict(list)
+    for _g0, _g1 in plot_rules:
+        _by_plot[_panel_of((_g0 + _g1) / 2, panels)].append((_g0, _g1))
+    plot_ext = {}
+    for _k, _rs in _by_plot.items():
+        _tops = sorted(r[0] for r in _rs)
+        _bots = sorted(r[1] for r in _rs)
+        plot_ext[_k] = (_tops[len(_tops) // 2], _bots[len(_bots) // 2])
+
+    _draws = page.get_drawings()
     series = {}
     units = {}
     axes = {}          # name -> (axis_min, axis_max) from the printed ticks
@@ -1636,7 +2166,7 @@ def extract_page(page, sample_sec=1.0):
         a, b, v_lo_ax, v_hi_ax = fit
         my_panel = panel_i if panels else None
         pts = []
-        for d in page.get_drawings():
+        for di, d in enumerate(_draws):
             c = d.get("color")
             if c is None and d["type"] in ("f", "fs"):
                 # The 2025-era filings stroke nothing: each curve is a FILLED
@@ -1661,6 +2191,7 @@ def extract_page(page, sample_sec=1.0):
             # the curve (Carmine's 00374 rate spikes). Real flat stretches
             # live inside the dense drawings, so they survive this filter.
             sparse = len(d["items"]) <= 2
+            hidden = _hidden_spikes(_draws, di, color_int, horizontal)
             for item in d["items"]:
                 if item[0] == "l":
                     x1, y1, x2, y2 = item[1].x, item[1].y, item[2].x, item[2].y
@@ -1675,7 +2206,10 @@ def extract_page(page, sample_sec=1.0):
                             continue
                     elif sparse and aligned and seg > 10:
                         continue
-                    pts.append((x1, y1)); pts.append((x2, y2))
+                    for _p in ((x1, y1), (x2, y2)):
+                        if not hidden or \
+                                (round(_p[0], 3), round(_p[1], 3)) not in hidden:
+                            pts.append(_p)
                 elif item[0] == "c":
                     ax, ay, bx, by = item[1].x, item[1].y, item[4].x, item[4].y
                     if horizontal:
@@ -1695,6 +2229,26 @@ def extract_page(page, sample_sec=1.0):
         x_lo_c, x_hi_c = min(_xs) - 10, max(_xs) + 10
         if _ocr_page:
             x_lo_c = min(_xs)
+        # ...but where the page RULES its plot, the frame is the bound. The
+        # slack above is ten points past the outermost tick label of ANY
+        # colour in the plot, which is a guess at the frame from where text
+        # happens to sit, and it is wrong both ways:
+        #   * FracPro's sheet stacks three labels at the top gridline, the
+        #     highest well above the frame, with the legend's swatches drawn
+        #     just above that. 00748 p156 read each dashed swatch into its
+        #     series: both proppant concentrations spiked to their axis top
+        #     where the curves run far below it (Carmine, #685).
+        #   * a plot whose only ladder is the TOP row of a stack has every
+        #     label ~11pt above its line, the zero's too, and ten points under
+        #     it stops short of the frame's bottom edge: a curve lying on
+        #     zero was cut off.
+        # The time gridlines are ruled the full height of their own plot, so
+        # their ends ARE the frame; two points of slack hold a pen pinned to
+        # it. Ink past the frame is clipped off the sheet anyway.
+        _ext = plot_ext.get(panel_i)
+        if _ext:
+            x_lo_c = _ext[0] - FRAME_INK_SLACK
+            x_hi_c = _ext[1] + FRAME_INK_SLACK
         if any(x.get("ocr") for x in spans) and abs(b) > 1e-9:
             x_lo_c = max(x_lo_c, (v_hi_ax - a) / b - 1.0)
             # ...and the same at the BOTTOM, which was missing.
@@ -1721,7 +2275,9 @@ def extract_page(page, sample_sec=1.0):
         arr = arr[keep]
         if len(arr) < 40:
             continue
-        t = ta + tb * arr[:, 1]
+        _ta, _tb = (panel_clock[panel_i][0] if panel_i in panel_clock
+                    else (ta, tb))
+        t = _ta + _tb * arr[:, 1]
         # clamp to the axis' own tick range: ink at the frame edge maps a
         # hair outside the scale and shows up as impossible negatives in
         # the CSV (Carmine's 0422 sample never goes below the axis)
@@ -1732,9 +2288,10 @@ def extract_page(page, sample_sec=1.0):
         # was never read, and this dict silently kept one of them. A whole
         # traced channel disappeared with nothing to say it had.
         #
-        # The missing word is not recoverable — it is not on the page in any
-        # form we read — and this module refuses to guess a name it cannot
-        # see ("H Prop Conc" stays ambiguous rather than being called BH).
+        # The missing word is read back where the page allows it (see
+        # _reread_clashes); where it does not, this module refuses to guess a
+        # name it cannot see ("H Prop Conc" stays ambiguous rather than being
+        # called BH).
         # So keep the data and number the clash: a channel Carmine can see and
         # rename beats one he never learns existed. OCR pages only, so a
         # text-layer file cannot change.
@@ -1767,6 +2324,15 @@ def extract_page(page, sample_sec=1.0):
     else:
         label_ts = [ta + tb * cy for cy in tl_cy]
         t_lo, t_hi = min(label_ts), max(label_ts)
+    if panel_clock:
+        # Each plot's own frame, and the window is the span of all of them:
+        # the chemicals plot on 00748 p156 starts later than the treatment
+        # plot above it and runs past its end.
+        _used = [panel_clock[p][1] for p in set(panel_of_name.values())
+                 if p in panel_clock]
+        if _used:
+            t_lo = min(w[0] for w in _used)
+            t_hi = max(w[1] for w in _used)
     n = int(t_hi - t_lo)
     if not (60 < n < 100000):
         t_lo = min(t.min() for t, _ in series.values())
@@ -1837,6 +2403,9 @@ def extract_page(page, sample_sec=1.0):
     else:
         v_lo_f = min(grid_xs) if grid_xs else x_lo
         v_hi_f = max(grid_xs) if grid_xs else x_hi
+    if _prim in panel_clock:
+        # the ghost view backs the FIRST plot, so it runs on that plot's clock
+        (ta, tb), _w = panel_clock[_prim]
     meta.geom = {"axis": "x" if horizontal else "y",
                  "ta": float(ta - t_lo), "tb": float(tb),
                  "v0": float(v_lo_f), "v1": float(v_hi_f)}
