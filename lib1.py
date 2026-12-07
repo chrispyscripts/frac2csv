@@ -120,7 +120,15 @@ def _layer_lines(page):
             if not spans:
                 continue
             size = round(max(s["size"] for s in spans), 1)
-            text = " ".join("".join(s["text"] for s in spans).split())
+            # spans with a gap between them are words apart: PyMuPDF 1.28
+            # (the build's) returns 00523 p142's "-HRF" run as a second span
+            # of the title's line, where 1.26 gave it a line of its own, and
+            # glued on with no space it read "7-HRF" instead of "7 -HRF"
+            text = spans[0]["text"]
+            for a, b in zip(spans, spans[1:]):
+                gap = b["bbox"][0] - a["bbox"][2]
+                text += (" " if gap > 0.2 * max(a["size"], b["size"]) else "") + b["text"]
+            text = " ".join(text.split())
             dx, dy = line.get("dir", (1.0, 0.0))
             x0, y0, x1, y1 = line["bbox"]
             if abs(dx) >= abs(dy):
