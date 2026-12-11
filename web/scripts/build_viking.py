@@ -127,9 +127,10 @@ def uwi_key(u):
 
 
 def uwi_text(u):
-    """101011100109W400 -> 101/01-11-001-09W4/00"""
+    """101011100109W400 -> 101/01-11-001-09W4/00; 1W0010100101W600 (a
+    location exception's letters in front) -> 1W0/01-01-001-01W6/00"""
     u = uwi_key(u)
-    if not re.match(r"^\d{12}W\d\d\d$", u):
+    if not re.match(r"^[0-9A-Z]{3}\d{9}W\d\d\d$", u):
         return u
     return "%s/%s-%s-%s-%s%s/%s" % (u[0:3], u[3:5], u[5:7], u[7:10], u[10:12], u[12:14], u[14:16])
 

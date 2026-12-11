@@ -501,7 +501,7 @@ def summary_rows(path):
     return out
 
 
-def stages_of(p, summary):
+def stages_of(p, summary, source=SOURCE):
     """the export's STAGES rows -> FracView stages, the summary's numbers added"""
     u = BV.uwi_key(p.get("WELLID"))
     out = []
@@ -512,7 +512,7 @@ def stages_of(p, summary):
         if n is None or top is None:
             continue
         date = r[5] if len(r) > 5 and re.match(r"^\d{4}-\d\d-\d\d$", r[5]) else None
-        s = {"n": int(n), "label": r[1] or str(int(n)), "date": date, "source": SOURCE,
+        s = {"n": int(n), "label": r[1] or str(int(n)), "date": date, "source": source,
              "top_m": top, "base_m": bot if bot is not None else top, "start": date, "end": None,
              "breakdown_mpa": None, "isip_mpa": None, "max_pressure_mpa": None, "avg_pressure_mpa": None,
              "min_pressure_mpa": None, "avg_rate_m3_min": None, "frac_gradient_kpa_m": None, "fluid_m3": None,
@@ -574,7 +574,7 @@ def bin_logs(pha, las_root, cache, jobs, lab, rep):
     return {t[0] for t in todo}
 
 
-def build_wells(pha, summary, cache, has_las, rep):
+def build_wells(pha, summary, cache, has_las, rep, source=SOURCE):
     """the wells, each with "logs_file" (its cache file) in place of its logs"""
     wells = []
     for p in pha:
@@ -602,8 +602,8 @@ def build_wells(pha, summary, cache, has_las, rep):
                 cf = None
         else:
             cf = None
-        st = stages_of(p, summary)
-        di = [dict(d, source=SOURCE) for d in BV.depth_intervals(st)]
+        st = stages_of(p, summary, source)
+        di = [dict(d, source=source) for d in BV.depth_intervals(st)]
         heel = build_sk.heel_of(traj)
         td = max(BV.num(p.get("TD")) or 0, traj[-1][0])
         tops = tops_of(p, meta.get("tops") or [])
@@ -641,9 +641,10 @@ def build_wells(pha, summary, cache, has_las, rep):
 # ---------------------------------------------------------------- written as build_sk.write writes
 
 def write_part(out, wells, skipped, name="Alberta (Duvernay)",
-               source="a Photon export of the Duvernay wells and their LAS logs (private, local only)"):
+               source="a Photon export of the Duvernay wells and their LAS logs (private, local only)", taken=()):
     """build_sk.write's files for these wells, each well's logs read from its
-    cache file only while its pad is written; scales from each well's sample"""
+    cache file only while its pad is written; scales from each well's sample.
+    TAKEN: well ids the set they join already has (a well's id counts on past them)"""
     if os.path.exists(out):
         shutil.rmtree(out)
     os.makedirs(os.path.join(out, "pads"))
@@ -667,7 +668,11 @@ def write_part(out, wells, skipped, name="Alberta (Duvernay)",
     for w in sorted(wells, key=lambda w: (w["key"], w["well"]["uwi"] or "")):
         base = "SK" + re.sub(r"[^A-Z0-9]", "", w["key"].upper())[:24]
         seen[base] += 1
-        w["well"]["wa"] = base if seen[base] == 1 else "%s-%d" % (base, seen[base])
+        wa = base if seen[base] == 1 else "%s-%d" % (base, seen[base])
+        while wa in taken:
+            seen[base] += 1
+            wa = "%s-%d" % (base, seen[base])
+        w["well"]["wa"] = wa
     pads.sort(key=lambda p: min(w["well"]["wa"] for w in p["wells"]))
     for p in pads:
         p["id"] = "sk-" + min(w["well"]["wa"] for w in p["wells"])[2:].lower()
@@ -736,7 +741,8 @@ def write_part(out, wells, skipped, name="Alberta (Duvernay)",
 
 # ---------------------------------------------------------------- into the set
 
-def merge_into(set_dir, part_dir, out):
+def merge_into(set_dir, part_dir, out, label="Duvernay",
+               what="Alberta Duvernay wells from a Photon export and their LAS logs (private, local only)"):
     """OUT = SET with PART's pads and wells added"""
     if os.path.abspath(out) in (os.path.abspath(set_dir), os.path.abspath(part_dir)):
         raise SystemExit("--out must be a new folder")
@@ -767,9 +773,9 @@ def merge_into(set_dir, part_dir, out):
     for k, s in (pi.get("scales") or {}).items():
         ix["scales"].setdefault(k, s)
     for k, v in (pi.get("left_out") or {}).items():
-        ix.setdefault("left_out", {})["Duvernay: " + k] = v
-    ix["name"] = "Saskatchewan and Alberta (Duvernay)"
-    ix["source"] = ix.get("source", "") + "; Alberta Duvernay wells from a Photon export and their LAS logs (private, local only)"
+        ix.setdefault("left_out", {})[label + ": " + k] = v
+    ix["name"] = "Saskatchewan and Alberta" + ("" if label == "Alberta" else " (%s)" % label)
+    ix["source"] = ix.get("source", "") + "; " + what
     json.dump(ix, open(os.path.join(out, "index.json"), "w"), separators=(",", ":"))
     json.dump(px, open(os.path.join(out, "pads.json"), "w"), separators=(",", ":"))
     return len(pi["pads"]), pi.get("wells", 0)
