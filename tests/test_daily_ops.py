@@ -264,3 +264,178 @@ Frac. Job
 10:19 - 12:38 - Frac, stage #1 - 6624.0 mKB. 13:00 - 14:00 - Frac, stage #2 - 6580.0 mKB.
 """
         self.assertEqual(daily_ops.stage_times(body), {})
+
+
+# The start-and-hours time log (some 2024 operator daily reports). Made-up
+# rows in that layout: a start clock, the hours, the running hours with the
+# activity after them, the activity wrapped inside its cell ("Stimulat" /
+# "ion"), and the sheet dated only by the period it covers.
+PAGE_DUR = """Daily Report
+Example Energy Test Pad 1
+Daily Operations Summary
+Frac Stage 3
+Time Log
+Start 
+Time
+Dur (hr)
+*Cum 
+Dur (hr)
+Activity
+Com
+NPT
+00:00
+2.00
+2.00 Frac 
+Equip 
+RU&RD
+Frac Interval # 2 equipment rigged up, pressure tested.
+02:00
+0.50
+2.50 NPT
+Frac  Interval # 2 delayed, pump repair.
+Equip - 
+Surface
+02:30
+1.50
+4.00 Stimulat
+ion
+Frac  Interval # 3 (Toe)  from 4100.0 - 4020.5 mKB  
+Pumped 40m³ pad.  Placed 90 Tonne @ max con of 250kg/m³.
+04:00
+1.25 5.25 E-Line 
+Oper
+PD Interval # 4
+21:10
+2.83 24.00 Stimulat
+ion
+Frac  Interval # 4 started, continues on the next sheet.
+3/14/2023 00:00 to 3/14/2023 23:59
+"""
+
+PAGE_DUR_NEXT = """Daily Report
+Example Energy Test Pad 1
+Time Log
+Start 
+Time
+Dur (hr)
+*Cum 
+Dur (hr)
+Activity
+Com
+NPT
+00:00
+0.75
+0.75 Stimulat
+ion
+Frac  Interval # 4   from 4010 - 3930.5 mKB  
+Pumped 35m³ pad.
+00:45
+1.00 1.75 Wait
+Waiting on the next interval.
+3/15/2023 00:00 to 3/15/2023 08:10
+"""
+
+
+class StartAndHoursLog(unittest.TestCase):
+    """The 2024 start-and-hours sheets: no end clock, no FRAC code, no
+    "Stage"."""
+
+    def test_each_row_starts_at_its_clock(self):
+        got = [h for h, _b in daily_ops.rows(PAGE_DUR)]
+        self.assertEqual(got, ["00:00", "02:00", "02:30", "04:00", "21:10"])
+
+    def test_only_the_stimulation_row_is_the_frac(self):
+        # the rig-up and the NPT rows name interval 2 too, and are not it;
+        # the e-line row's "PD Interval # 4" is the pump-down, not the frac
+        self.assertEqual(daily_ops.stage_times(PAGE_DUR),
+                         {3: "02:30", 4: "21:10"})
+
+    def test_the_sheet_is_dated_by_its_period(self):
+        self.assertEqual(daily_ops.report_date(PAGE_DUR), "2023-03-14")
+        self.assertTrue(daily_ops.is_daily_report(PAGE_DUR))
+
+    def test_a_period_that_stops_early_still_dates_it(self):
+        self.assertEqual(daily_ops.report_date(PAGE_DUR_NEXT), "2023-03-15")
+
+    def test_a_depth_after_interval_is_not_a_stage(self):
+        page = PAGE_DUR.replace("Frac  Interval # 3 (Toe)", "Frac  Interval 4100.0")
+        self.assertNotIn(410, daily_ops.stage_times(page))
+        self.assertNotIn(3, daily_ops.stage_times(page))
+
+    def test_a_frac_past_midnight_began_the_evening_before(self):
+        got = daily_ops.index(Index._Doc([PAGE_DUR, PAGE_DUR_NEXT]))
+        self.assertEqual(got[4], {"date": "2023-03-14", "start": "21:10:00"})
+        self.assertEqual(got[3], {"date": "2023-03-14", "start": "02:30:00"})
+
+    def test_two_days_apart_is_still_refused(self):
+        later = PAGE_DUR_NEXT.replace("3/15/2023", "3/16/2023")
+        got = daily_ops.index(Index._Doc([PAGE_DUR, later]))
+        self.assertNotIn(4, got)
+
+    def test_a_next_day_row_not_at_midnight_is_still_refused(self):
+        later = PAGE_DUR_NEXT.replace("00:00\n0.75", "06:00\n0.75")
+        got = daily_ops.index(Index._Doc([PAGE_DUR, later]))
+        self.assertNotIn(4, got)
+
+    def test_a_period_past_midnight_puts_early_rows_on_the_next_day(self):
+        page = PAGE_DUR.replace("3/14/2023 00:00 to 3/14/2023 23:59",
+                                "3/14/2023 06:00 to 3/15/2023 06:00")
+        got = daily_ops.index(Index._Doc([page]))
+        self.assertEqual(got[3], {"date": "2023-03-15", "start": "02:30:00"})
+        self.assertEqual(got[4], {"date": "2023-03-14", "start": "21:10:00"})
+
+    def test_the_two_clock_layout_reads_as_before(self):
+        # a two-clock sheet that also prints an hours column is not re-read
+        page = PAGE_A.replace("Time Log", "Time Log\nDur (hr)")
+        self.assertEqual(daily_ops.stage_times(page), {10: "17:15"})
+        self.assertEqual([h for h, _b in daily_ops.rows(page)],
+                         [h for h, _b in daily_ops.rows(PAGE_A)])
+
+
+class FracPastMidnightTwoClockLayout(unittest.TestCase):
+    """The same join on the two-clock sheets, and where it must not happen."""
+
+    DAY1 = """Regulatory_Daily Completion and Workover
+Report Date:   2/2/2015
+Time Log
+22:30
+00:00
+1.50 FRAC
+Frac. Job
+Frac stage #1.   Slickwater frac.
+"""
+    DAY2 = """Regulatory_Daily Completion and Workover
+Report Date:   2/3/2015
+Time Log
+00:00
+03:45
+3.75 FRAC
+Frac. Job
+Con't Fracing stage # 1.
+"""
+
+    def test_a_row_ending_at_midnight_joins_the_next_sheet(self):
+        got = daily_ops.index(Index._Doc([self.DAY1, self.DAY2]))
+        self.assertEqual(got[1], {"date": "2015-02-02", "start": "22:30:00"})
+
+    def test_a_row_that_stopped_hours_before_midnight_does_not(self):
+        # fracced in the morning and again just after the next midnight: two
+        # fracs, and nothing here says which one the stage is
+        day1 = self.DAY1.replace("22:30\n00:00\n1.50", "07:45\n11:00\n3.25")
+        got = daily_ops.index(Index._Doc([day1, self.DAY2]))
+        self.assertNotIn(1, got)
+
+
+class StimulationRowNamesItsOwnInterval(unittest.TestCase):
+
+    def test_the_interval_after_frac_is_the_rows_own(self):
+        page = PAGE_DUR.replace(
+            "Pumped 40m³ pad.  Placed 90 Tonne @ max con of 250kg/m³.",
+            "Pumped 40m³ pad.  Launch 45 mm Ball for interval #4.")
+        self.assertEqual(daily_ops.stage_times(page).get(3), "02:30")
+
+    def test_two_frac_intervals_in_one_row_say_nothing(self):
+        page = PAGE_DUR.replace("Pumped 40m³ pad.",
+                                "Pumped 40m³ pad. Frac interval #9 next.")
+        self.assertNotIn(3, daily_ops.stage_times(page))
+        self.assertNotIn(9, daily_ops.stage_times(page))

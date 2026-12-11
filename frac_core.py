@@ -241,6 +241,180 @@ def _num(s):
         return None
 
 
+# --- curves drawn as filled outlines ----------------------------------------
+#
+# Some filings reach the regulator with every curve turned from a stroke into
+# the filled OUTLINE of that stroke: a closed polygon that runs along one edge
+# of the pen to the end of the curve and back along the other, in steps of
+# 0.12pt (a 600 dpi device grid). The legend keys become thin filled bars.
+# Nothing is stroked but the grey grid, so page_kind found no curve, called
+# every chart "raster", and 00853 and 00858 (two 2024 MView books, about 56
+# charts each) exported nothing at all.
+#
+# These are turned back into what they were drawn from: each key a one-segment
+# stroke as thick as the bar, each curve the line down the middle of its
+# outline. Only on a page that strokes no curve of its own, so a page the
+# readers already read is handed exactly the drawings it always was.
+_FILL_CURVE_MIN_ITEMS = 100     # a curve's outline, not a glyph or a box
+_FILL_CURVE_MIN_SIDE = 30.0     # pt: and it runs some way across the plot
+_FILL_KEY_MAX_THICK = 3.0       # pt: a key bar is no thicker than a pen
+_STROKED_CURVE_ITEMS = 40       # a stroked path this long is a curve
+
+
+def _outline_rings(items):
+    """The closed rings of vertices one filled path is made of."""
+    rings, cur, last = [], [], None
+    for it in items:
+        if it[0] == "l":
+            a, b = it[1], it[2]
+        elif it[0] == "c":
+            a, b = it[1], it[4]
+        else:
+            continue
+        if last is None or abs(a.x - last.x) > 1e-3 or abs(a.y - last.y) > 1e-3:
+            if len(cur) > 3:
+                rings.append(np.array(cur, float))
+            cur = [(a.x, a.y)]
+        cur.append((b.x, b.y))
+        last = b
+    if len(cur) > 3:
+        rings.append(np.array(cur, float))
+    return rings
+
+
+def _fill_strokes(drawings):
+    """The filled-outline curves and key bars among `drawings`, as strokes.
+
+    [] for every page that strokes a curve of its own. Each entry has the
+    shape get_drawings gives a stroke — type "s", the fill as its colour, a
+    width, items, rect — so the legend and the curve readers take it as one;
+    a curve's entry also carries its "rings" for _collect_points, which is
+    the only reader that needs the line itself rather than its colour.
+    """
+    out = []
+    if any(d.get("color") is not None
+           and len(d.get("items") or ()) > _STROKED_CURVE_ITEMS
+           for d in drawings):
+        return out
+    for d in drawings:
+        if d.get("type") != "f" or d.get("fill") is None:
+            continue
+        fill = tuple(d["fill"])
+        if len(fill) != 3 or min(fill) > 0.9:
+            continue                            # white: a mask, not ink
+        items = d.get("items") or []
+        r = fitz.Rect(d["rect"])
+        if len(items) == 1 and items[0][0] == "re":
+            q = fitz.Rect(items[0][1]).normalize()
+            thick, long_ = min(q.width, q.height), max(q.width, q.height)
+            if thick <= _FILL_KEY_MAX_THICK and _SWATCH_MIN <= long_ <= _SWATCH_MAX:
+                if q.width >= q.height:
+                    cy = (q.y0 + q.y1) / 2
+                    p1, p2 = fitz.Point(q.x0, cy), fitz.Point(q.x1, cy)
+                else:
+                    cx = (q.x0 + q.x1) / 2
+                    p1, p2 = fitz.Point(cx, q.y0), fitz.Point(cx, q.y1)
+                out.append({"type": "s", "color": fill, "width": thick,
+                            "items": [("l", p1, p2)], "rect": q,
+                            "from_fill": True})
+            continue
+        if len(items) < _FILL_CURVE_MIN_ITEMS or \
+                max(r.width, r.height) < _FILL_CURVE_MIN_SIDE:
+            continue
+        rings = _outline_rings(items)
+        if rings:
+            out.append({"type": "s", "color": fill, "width": 1.0,
+                        "items": items, "rect": r, "rings": rings,
+                        "from_fill": True})
+    # A key and its curve, or neither. Thin filled bars are everywhere on a
+    # page of tables (row rules, underlines), and big filled shapes are logos
+    # and maps; only a bar and an outline in the SAME colour are a legend key
+    # and the curve it names.
+    curves = {d["color"] for d in out if d.get("rings") is not None}
+    keys = {d["color"] for d in out if d.get("rings") is None}
+    both = curves & keys
+    return [d for d in out if d["color"] in both]
+
+
+def _drawings(page):
+    """page.get_drawings(), plus the curves and keys it drew as fills.
+
+    A page of outlined curves carries a few hundred thousand path items and
+    each reader below asks for its drawings in turn, so the last such page's
+    answer is kept on its document — one page, not every page, because the
+    outlines of a whole book would hold hundreds of megabytes.
+    """
+    doc = getattr(page, "parent", None)
+    key = getattr(page, "number", None)
+    last = getattr(doc, "_frac_core_fills", None) if doc is not None else None
+    if last is not None and key is not None and last[0] == key:
+        return last[1]
+    ds = page.get_drawings()
+    fills = _fill_strokes(ds)
+    if not fills:
+        return ds
+    ds = ds + fills
+    if doc is not None and key is not None:
+        try:
+            doc._frac_core_fills = (key, ds)
+        except Exception:
+            pass
+    return ds
+
+
+_CENTRE_WINDOW = 150            # vertices either side of the matched place
+
+
+def _centreline(ring, along):
+    """The line down the middle of one curve's outline, first instant first.
+
+    The ring runs out along one edge of the pen and back along the other, so
+    it is cut at its first and last instant (`along` is the time axis, 0 for
+    x and 1 for y), both halves are run the same way, and each vertex of one
+    edge is paired with the nearest vertex of the other. The midpoints are
+    the curve, in the order it was drawn — which is what keeps a step's
+    arriving and leaving levels apart (see _resample).
+
+    The search is a window around the place the same share of the way along
+    the other edge lies: the two edges are the same length to within the
+    pen's width at each bend, so the nearest vertex is close to it.
+    """
+    n = len(ring)
+    if n < 4:
+        return ring
+    t = ring[:, along]
+    a, b = int(np.argmin(t)), int(np.argmax(t))
+    s1 = ring[np.arange(a, a + (b - a) % n + 1) % n]
+    # the other edge without the two cut vertices, which are s1's own ends
+    s2 = ring[np.arange(b + 1, b + (a - b) % n) % n][::-1]
+    if len(s1) < 2 or len(s2) < 2:
+        return ring
+
+    def share(s):
+        seg = np.hypot(*np.diff(s, axis=0).T)
+        c = np.concatenate([[0.0], np.cumsum(seg)])
+        return c / c[-1] if c[-1] > 0 else np.linspace(0, 1, len(s))
+
+    u1, u2 = share(s1), share(s2)
+    guess = np.clip(np.searchsorted(u2, u1), 0, len(s2) - 1)
+    off = np.arange(-_CENTRE_WINDOW, _CENTRE_WINDOW + 1)
+    out = np.empty_like(s1)
+    gap = np.empty(len(s1))
+    for lo in range(0, len(s1), 2000):
+        hi = min(lo + 2000, len(s1))
+        cand = np.clip(guess[lo:hi, None] + off[None, :], 0, len(s2) - 1)
+        d = ((s2[cand] - s1[lo:hi, None, :]) ** 2).sum(axis=2)
+        k = np.argmin(d, axis=1)
+        j = cand[np.arange(hi - lo), k]
+        out[lo:hi] = (s1[lo:hi] + s2[j]) / 2.0
+        gap[lo:hi] = d[np.arange(hi - lo), k]
+    # The two cut corners belong to both halves, and a vertex there pairs
+    # with itself or its neighbour round the cap: half a pen off the line.
+    # A pair far closer than the pen is wide is one of those.
+    keep = gap >= 0.25 * np.median(gap)
+    return out[keep] if keep.sum() >= 2 else out
+
+
 # --- the page's own legend ------------------------------------------------
 #
 # A legend key is one short stroked segment drawn beside its label: 28.08pt
@@ -286,7 +460,7 @@ def _clean_label(text):
 def _legend_keys(page):
     """[(rgb, rect, horizontal)] for every legend swatch on the page."""
     out = []
-    for d in page.get_drawings():
+    for d in _drawings(page):
         if d.get("type") != "s" or d.get("color") is None:
             continue
         items = d["items"]
@@ -460,7 +634,7 @@ def _curveish(page):
     prose does not reach the legend read below.
     """
     out = []
-    for d in page.get_drawings():
+    for d in _drawings(page):
         color = d.get("color")
         if color is None or len(d["items"]) <= 5:
             continue
@@ -508,12 +682,92 @@ def page_kind(page):
 ZONES_SINGLE = re.compile(r"\bZones\s+(\d+)\b(?!\s*[-–])")
 
 
+# The two shapes detect_text_meta reads: a caption ("Zone 12", "Stage #4")
+# and a month written out before its day ("March 9, 2031"). "Stage Tool",
+# "Abandon Zone", "separately" and "Dec-29 14:45" are none of them.
+_HOLE_LINE = re.compile(
+    r"\b(?:Zone|Stage)(?:\s*[#:]\s*|\s+)\d|"
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|"
+    r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?\s+\d", re.I)
+_HOLE_REACH = 6.0               # pt either side of the line's own box
+
+
+def _mend_lost_glyphs(page, text):
+    """`text` with its caption and date lines read again where the text layer
+    lost characters to outlines.
+
+    00858 p257 prints a two-digit zone and a full date in its info box, and
+    its text layer has lost the zone's last digit and the day of the month:
+    those characters are drawn as filled outlines in the same ink, beside
+    the text that survived. Read as printed the chart became a second run of
+    a single-digit zone.
+    Only a line that names a zone or a month is looked at, only where glyphs
+    of its own colour sit inside its line, and the reading replaces the line
+    only when it ADDS to it — every digit the text layer kept is still there,
+    in order — or, for a date, when only the reading has a whole one.
+    """
+    try:
+        lines = []
+        for b in page.get_text("dict")["blocks"]:
+            for ln in b.get("lines", []):
+                t = "".join(s["text"] for s in ln["spans"])
+                if ln["spans"] and _HOLE_LINE.search(t):
+                    c = ln["spans"][0].get("color", 0)
+                    rgb = ((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255
+                    lines.append((fitz.Rect(ln["bbox"]), t, rgb, ln.get("dir", (1, 0))))
+        if not lines:
+            return text
+        glyphs = []
+        for d in page.get_drawings():
+            if d.get("type") != "f" or d.get("fill") is None:
+                continue
+            r = fitz.Rect(d["rect"])
+            if max(r.width, r.height) <= 12 and ocr_labels._glyph_box_ok(r):
+                glyphs.append((r, tuple(d["fill"])))
+        if not glyphs:
+            return text
+        for box, t, rgb, direction in lines:
+            if abs(direction[0]) < 0.5:
+                continue                        # a sideways line: not these
+            holes = [r for r, f in glyphs
+                     if len(f) == 3 and max(abs(a - b) for a, b in zip(f, rgb)) < 0.1
+                     and box.y0 - 1 <= (r.y0 + r.y1) / 2 <= box.y1 + 1
+                     and box.x0 - _HOLE_REACH <= r.x0 and r.x1 <= box.x1 + _HOLE_REACH]
+            if not holes:
+                continue
+            whole = fitz.Rect(box)
+            for r in holes:
+                whole |= r
+            read = ocr_labels.span_text(page, tuple(whole))
+            if read and _adds_to(t, read):
+                text = text.replace(t, read, 1)
+    except Exception:
+        return text
+    return text
+
+
+def _adds_to(kept, read):
+    """Does `read` say what `kept` says, plus what the text layer lost?"""
+    a = re.findall(r"\d", kept)
+    b = re.findall(r"\d", read)
+    if len(b) <= len(a):
+        return False
+    it = iter(b)
+    if not all(ch in it for ch in a):
+        return False
+    words = lambda s: [w.lower() for w in re.findall(r"[A-Za-z]{3,}", s)]
+    return words(kept) == words(read)
+
+
 def detect_text_meta(page, meta=None):
     """UWI/stage/date/title from page text (works even for raster pages
     that kept a text layer). Frame-independent."""
     if meta is None:
         meta = PageMeta()
     text = ocr_labels.page_text(page)
+    if not ocr_labels.garbled(page):
+        text = _mend_lost_glyphs(page, text)
 
     m = re.search(r"(1[0-9A-F]\d)/(\d{2})-(\d{2})-(\d{3})-(\d{2})W(\d)", text)
     if m:
@@ -931,7 +1185,8 @@ def _match(color, table):
     return key
 
 
-def _collect_points(page, frame, series=None, unclaimed=None, known=()):
+def _collect_points(page, frame, series=None, unclaimed=None, known=(),
+                    orient=None):
     """Per-series (y, x) point arrays, clipped to the plot frame.
 
     `series` is the colour table to bind against (the page's legend, or
@@ -940,17 +1195,27 @@ def _collect_points(page, frame, series=None, unclaimed=None, known=()):
     exclusions) are appended to `unclaimed` so the caller can warn: silently
     dropping a curve is how the wellhead concentration went missing from a
     third of the corpus.
+
+    `orient` is the time axis ("x" or "y"); only a curve drawn as a filled
+    outline needs it, to find the two ends its centre line runs between.
     """
     if series is None:
         series = SERIES
     raw, orphan = {}, {}
-    for d in page.get_drawings():
+    for d in _drawings(page):
         color = d.get("color")
         if color is None or d.get("type") != "s":
             continue
         key = _match(color, series)
         pts = raw.setdefault(key, []) if key is not None else \
             orphan.setdefault(tuple(round(c, 4) for c in color), [])
+        if d.get("rings") is not None:
+            if orient is None:
+                orient = _orientation(page, frame)
+            along = 1 if orient == "y" else 0
+            for ring in d["rings"]:
+                pts.extend(map(tuple, _centreline(ring, along)))
+            continue
         for item in d["items"]:
             if item[0] == "l":
                 pts.append((item[1].x, item[1].y))
@@ -1163,7 +1428,7 @@ def extract_page(page, meta=None, sample_sec=1.0, duration_min=None):
                     _clean_label(t) for block in blocks for _r, t, _c in block))
     per_curve = _axes_by_curve(meta, blocks)
     unclaimed = []
-    points = _collect_points(page, frame, series, unclaimed, known)
+    points = _collect_points(page, frame, series, unclaimed, known, orient)
     for rgb in unclaimed:
         meta.warnings.append(
             "curve stroked in %s is in the plot but not in the legend, dropped"

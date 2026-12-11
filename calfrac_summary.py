@@ -13,6 +13,8 @@ rest of the app expects.
 """
 import re
 
+import fitz
+
 SUMMARY_KINDS = [
     ("treatment", r"^Treatment Summary\s*$"),
     ("multizone", r"^Multiple Zone Frac Treatment Summary"),
@@ -54,11 +56,19 @@ _CALFRAC_MARK = re.compile(r"Calfrac\s+Service\s+Line", re.I)
 _ZONE_COL = re.compile(r"\d{1,2}[A-Za-z]?")
 
 
-def is_treatment_page(page):
+def is_treatment_page(page, outlined=False):
+    """Is this a page of the zone-major Treatment Summary grid?
+
+    `outlined` also reads a page that prints its text as glyph outlines (see
+    _outlined_cells) — a few seconds of OCR a page, so only the readers that
+    run on a document already known to carry CalFrac charts ask for it.
+    """
     t = page.get_text()
     head = next((l.strip() for l in t.splitlines() if l.strip()), "")
     if head == "Treatment Summary" and "Zone" in t:
         return True
+    if outlined and _outlined_cells(page):
+        return _has_zone_header(_rows(page))
     # The 2018-vintage reports print the same zone-major grid but lead the
     # page with the UWI line, so the title test misses every one of them and
     # 00082/00087 came back with no summary at all — no Tables tab, and no
@@ -68,7 +78,11 @@ def is_treatment_page(page):
     # holding a phone number) cannot supply a column here.
     if not _CALFRAC_MARK.search(t):
         return False
-    for _y, cells in _rows(page):
+    return _has_zone_header(_rows(page))
+
+
+def _has_zone_header(rows):
+    for _y, cells in rows:
         if not any(c == "Zone" for _x, c in cells):
             continue
         # one column is enough — a well's last summary sheet often carries a
@@ -76,6 +90,132 @@ def is_treatment_page(page):
         if any(_ZONE_COL.fullmatch(c.strip()) for _x, c in cells):
             return True
     return False
+
+
+# --- a Treatment Summary that prints no text --------------------------------
+#
+# Some 2024 filings (00853, 00858) print the grid with every letter turned
+# into a filled outline, so the page has no text layer at all and the grid —
+# the zones' job dates and start times — was never seen. The charts then took
+# their clocks from the operator's daily log, which writes a frac that began
+# late in the evening as starting at 00:00 on the next day's sheet (00858
+# p119: the grid and the log a day and half an hour apart for one zone).
+#
+# The letters are redrawn alone, black on a blank page, and read: the grid's
+# coloured bands and the white-on-green zone numbers would otherwise defeat
+# OCR (rendered as printed, its Job Date row and its zone header read as
+# nothing). A page qualifies only when it has no text layer, draws a few
+# hundred glyphs, and its top band reads as a Calfrac Treatment Summary.
+_OUTLINED_GLYPHS_MIN = 200
+_OUTLINED_DPI = 250
+_OUTLINED_HEAD = 0.10           # the title band: this share of the page
+_CELL_GAP = 0.8                 # words closer than this many heights: a cell
+_UOM = re.compile(r"^U\s*of\s*M$", re.I)
+
+
+def _glyph_fills(page, clip=None):
+    """The page's glyph-sized filled paths, of any colour, white included:
+    the grid prints its zone numbers white on its dark header."""
+    import ocr_labels
+    out = []
+    for d in page.get_cdrawings():
+        if d.get("type") != "f" or d.get("fill") is None:
+            continue
+        r = fitz.Rect(d["rect"])
+        if not ocr_labels._glyph_box_ok(r):
+            continue
+        if clip is not None and not clip.contains(r):
+            continue
+        out.append(d)
+    return out
+
+
+def _read_glyphs(page, glyphs, clip=None):
+    """[(Rect, word)] — `glyphs` drawn alone in black on a blank page, read."""
+    import numpy as np
+    import auto_raster as ar
+    blank = fitz.open()
+    pg = blank.new_page(width=page.rect.width, height=page.rect.height)
+    sh = pg.new_shape()
+    for d in glyphs:
+        for it in d["items"]:
+            k = it[0]
+            if k == "l":
+                sh.draw_line(fitz.Point(it[1]), fitz.Point(it[2]))
+            elif k == "c":
+                sh.draw_bezier(fitz.Point(it[1]), fitz.Point(it[2]),
+                               fitz.Point(it[3]), fitz.Point(it[4]))
+            elif k == "re":
+                sh.draw_rect(fitz.Rect(it[1]))
+            elif k == "qu":
+                sh.draw_quad(fitz.Quad(it[1]))
+        sh.finish(color=None, fill=(0, 0, 0),
+                  even_odd=bool(d.get("even_odd")), closePath=True)
+    sh.commit()
+    pix = pg.get_pixmap(dpi=_OUTLINED_DPI, clip=clip)
+    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+        pix.height, pix.width, pix.n)[..., :3]
+    boxes = ar.ocr_boxes(img.astype(int), psm=11, whitelist="")
+    sc = 72.0 / _OUTLINED_DPI
+    ox, oy = (clip.x0, clip.y0) if clip is not None else (0.0, 0.0)
+    return [(fitz.Rect(b["x0"] * sc + ox, b["y0"] * sc + oy,
+                       b["x1"] * sc + ox, b["y1"] * sc + oy), b["text"].strip())
+            for b in boxes if b["text"].strip()]
+
+
+def _cells(words):
+    """Words joined into the cells they print in: [(Rect, text)]."""
+    lines = []
+    for r, t in sorted(words, key=lambda w: ((w[0].y0 + w[0].y1) / 2, w[0].x0)):
+        cy, h = (r.y0 + r.y1) / 2, max(r.height, 1.0)
+        for ln in lines:
+            if abs(ln[0] - cy) <= 0.5 * h:
+                ln[1].append((r, t))
+                break
+        else:
+            lines.append([cy, [(r, t)]])
+    out = []
+    for _cy, ws in lines:
+        ws.sort(key=lambda w: w[0].x0)
+        cur_r, cur_t = fitz.Rect(ws[0][0]), [ws[0][1]]
+        for r, t in ws[1:]:
+            if r.x0 - cur_r.x1 <= _CELL_GAP * max(r.height, cur_r.height):
+                cur_r |= r
+                cur_t.append(t)
+            else:
+                out.append((cur_r, " ".join(cur_t)))
+                cur_r, cur_t = fitz.Rect(r), [t]
+        out.append((cur_r, " ".join(cur_t)))
+    return out
+
+
+def _outlined_cells(page):
+    """[(Rect, text)] for a Treatment Summary page drawn as glyph outlines,
+    or None. Cached on the document with the OCR it stands beside."""
+    import ocr_labels
+    store = ocr_labels._cache(page)
+    key = ("calfrac_outlined", getattr(page, "number", None))
+    if store is not None and key in store:
+        return store[key]
+    out = None
+    try:
+        if page.rotation == 0 and ocr_labels.garbled(page) and \
+                ocr_labels.available():
+            gl = _glyph_fills(page)
+            if len(gl) >= _OUTLINED_GLYPHS_MIN:
+                band = fitz.Rect(page.rect.x0, page.rect.y0, page.rect.x1,
+                                 page.rect.y0 + _OUTLINED_HEAD * page.rect.height)
+                head = " ".join(t for _r, t in _read_glyphs(
+                    page, [d for d in gl if band.contains(fitz.Rect(d["rect"]))],
+                    band))
+                if re.search(r"Treatment\s+Summary", head) and \
+                        _CALFRAC_MARK.search(head):
+                    out = _cells(_read_glyphs(page, gl))
+    except Exception:
+        out = None
+    if store is not None:
+        store[key] = out
+    return out
 
 
 def detect(doc):
@@ -180,7 +320,30 @@ def zone_start_times(doc):
 
 
 def _rows(page):
-    """spans grouped into rows by y-centre -> [(y, [(x, text)])]."""
+    """spans grouped into rows by y-centre -> [(y, [(x, text)])].
+
+    A page read off its glyph outlines (see _outlined_cells) gives its cells
+    instead, each placed at its CENTRE: OCR boxes hug the ink, so a zone
+    number and the values under it, all centred in one column, line up by
+    centre and not by left edge. "U of M" keeps its left edge, because
+    everything left of it is a row's label.
+    """
+    import ocr_labels
+    store = ocr_labels._cache(page)
+    cells = store.get(("calfrac_outlined", getattr(page, "number", None))) \
+        if store is not None else None
+    if cells:
+        runs = []
+        for r, t in cells:
+            if _UOM.match(t):
+                runs.append(((r.y0 + r.y1) / 2, r.x0, "U of M"))
+            else:
+                runs.append(((r.y0 + r.y1) / 2, (r.x0 + r.x1) / 2, t))
+        rows = {}
+        for y, x, t in sorted(runs):
+            key = next((k for k in rows if abs(k - y) < 3), y)
+            rows.setdefault(key, []).append((x, t))
+        return [(y, sorted(v)) for y, v in sorted(rows.items())]
     runs = []
     for b in page.get_text("dict")["blocks"]:
         for ln in b.get("lines", []):
@@ -261,7 +424,8 @@ def _parse_page(page):
 def parse_treatment_summary(doc):
     """-> {columns, rows} with one row per zone, or None. Stitches the zone
     columns across the well's Treatment-Summary pages."""
-    pages = [doc[p] for p in range(doc.page_count) if is_treatment_page(doc[p])]
+    pages = [doc[p] for p in range(doc.page_count)
+             if is_treatment_page(doc[p], outlined=True)]
     if not pages:
         return None
     # collect (zone_label -> {field: value}) across pages

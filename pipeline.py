@@ -1029,6 +1029,20 @@ def _calfrac_day_fit(days, secs, floors=None, ceils=None):
     return [days[i] + out[i] for i in range(n)]
 
 
+def _days_apart(a, b):
+    """|a - b| in days for two 'YYYY-MM-DD' dates, or None."""
+    try:
+        return abs((datetime.strptime(a, "%Y-%m-%d")
+                    - datetime.strptime(b, "%Y-%m-%d")).days)
+    except (TypeError, ValueError):
+        return None
+
+
+def _stage_sort_key(s):
+    m = re.match(r"\d+", str(s))
+    return (int(m.group(0)) if m else 10 ** 6, str(s))
+
+
 def _calfrac_days(results, notes):
     """Put a CalFrac well's stages back in order across a midnight.
 
@@ -4938,6 +4952,40 @@ def _drop_chemical_only(results, notes):
     return results
 
 
+def _grid_run(runs):
+    """Which of a zone's runs the Treatment Summary grid's column times.
+
+    The one whose own pages print the grid's day, when exactly one does;
+    otherwise the first, as it always was. Each run is {"Surface": r,
+    "BH": r}; the day a page printed is kept as "date_was" by the clock fill.
+    """
+    if len(runs) < 2:
+        return 0
+    hits = []
+    for i, g in enumerate(runs):
+        for s in g.values():
+            md = (s or {}).get("meta") or {}
+            if md.get("grid_date") and md.get("date_was") == md["grid_date"]:
+                hits.append(i)
+                break
+    return hits[0] if len(hits) == 1 else 0
+
+
+def _note_grid_days(results, notes):
+    """Say which charts went out on the grid's day rather than their own."""
+    moved = sorted({str(md.get("stage") or "?")
+                    for md in ((r.get("meta") or {}) for r in results)
+                    if md.get("clock_from") == "treatment summary"
+                    and md.get("date_was") and md.get("grid_date")
+                    and md.get("date") == md["grid_date"] != md["date_was"]},
+                   key=_stage_sort_key)
+    if moved:
+        notes.append(f"stage(s) {', '.join(moved[:10])}"
+                     + (", …" if len(moved) > 10 else "")
+                     + " take the day the Treatment Summary grid gives with "
+                       "their start time; the chart's own date is a day off it.")
+
+
 def _pick_variant(results, notes):
     """One chart per zone where Calfrac printed the zone twice.
 
@@ -5008,8 +5056,9 @@ def _pick_variant(results, notes):
             runs.append({})
         runs[-1][kind] = r
 
-    dropped = []
+    dropped, unclocked = [], []
     for base, runs in sorted(groups.items()):
+        owner = _grid_run(runs)
         for n, g in enumerate(runs):
             surf, bh = g.get("Surface"), g.get("BH")
             if not surf or not bh:
@@ -5026,6 +5075,24 @@ def _pick_variant(results, notes):
             n_surf = len(_CANON4 & set(surf.get("data") or ()))
             keep, drop = (surf, bh) if n_surf == len(_CANON4) else (bh, surf)
             keep["meta"]["stage"] = label
+            # The Treatment Summary grid times a zone once, in its one
+            # column, and every run was looked up there under the bare
+            # number: a second run took the first run's start, two charts at
+            # one instant (00858 p281/p285 print one zone number over two
+            # different charts; 00886 charts zone 1 on two days and both
+            # took the grid's one start). The
+            # column belongs to the run _grid_run names, and the others go
+            # back to the date their own pages print, with no start time.
+            if len(runs) > 1 and n != owner and any(
+                    (s.get("meta") or {}).get("clock_from") ==
+                    "treatment summary" for s in (surf, bh)):
+                for s in (surf, bh):
+                    sm = s["meta"]
+                    sm["start_time"] = ""
+                    sm.pop("clock_from", None)
+                    if sm.get("date_was"):
+                        sm["date"] = sm["date_was"]
+                unclocked.append(label)
             # The two sheets are one zone at one time, so a date or clock
             # printed on either belongs to both — and only ONE of them prints
             # it. The Bottom Hole sheet of an MView zone carries no "March 1,
@@ -5070,6 +5137,10 @@ def _pick_variant(results, notes):
                      f"once and the report prints each run separately; the "
                      f"later runs are labelled \"N (2)\" so they stay their "
                      f"own charts instead of merging into the first.")
+    if unclocked:
+        notes.append(f"{', '.join(unclocked)}: the Treatment Summary grid "
+                     f"times each zone once, so these later runs have no "
+                     f"start time of their own and are left without one.")
     return results
 
 
@@ -5377,6 +5448,10 @@ def _daily_ops_fill(doc, results, notes):
         # charts 28 b, 44 HRF, 44 A, 48 HRF and 48, and those are exactly the
         # stages where the log and the chart clock disagree.
         if re.search(r"[A-Za-z]", str(md.get("stage") or "")):
+            continue
+        # ...and so is a later run, "3 (2)": the digits run together as 32,
+        # and stage 32's row is no answer for zone 3's second treatment
+        if re.search(r"\(\d+\)\s*$", str(md.get("stage") or "")):
             continue
         entry = idx.get(stage)
         if not entry:
@@ -6324,7 +6399,24 @@ def extract_document(doc, sample_sec=1.0, enable_raster=True, filename=None,
                         blanked.append(str(md["stage"]))
                     continue
                 md["start_time"] = entry["start"]
+                md["clock_from"] = "treatment summary"
+                # kept for _pick_variant, which may find this zone charted
+                # twice and has to say which run the grid's one column times
+                md["grid_date"] = entry.get("date")
+                md["date_was"] = md.get("date")
                 if not md.get("date") and entry.get("date"):
+                    md["date"] = entry["date"]
+                elif entry.get("date") and md.get("date") != entry["date"] \
+                        and _days_apart(md["date"], entry["date"]) == 1:
+                    # The grid's start and the grid's day are one reading,
+                    # and a start taken from it belongs on its day. 00858's
+                    # charts date their box a day either side of it: a zone
+                    # the grid starts late in the evening carries the next
+                    # day in its box, which put it after the zone pumped the
+                    # next morning and set the day repair moving fifteen
+                    # zones (00858 p201). Only
+                    # a day apart; further than that the two dates are not
+                    # talking about the same thing.
                     md["date"] = entry["date"]
                 restamped += 1
             if restamped:
@@ -6813,6 +6905,7 @@ def extract_document(doc, sample_sec=1.0, enable_raster=True, filename=None,
     if not any(r.get("type") in ("series", "table") for r in results):
         notes.append(_why_nothing(doc, npages, raster))
     _pick_variant(results, notes)
+    _note_grid_days(results, notes)
     _drop_chemical_only(results, notes)
     # AFTER the variant pick, and that placement is the whole of it. Before it
     # a CalFrac stage is still tagged with its MView sheet — "1 Surface",
