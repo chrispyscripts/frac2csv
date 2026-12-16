@@ -22,7 +22,9 @@ const c={console,structuredClone,Math,JSON,Promise,SL:null,data:{pads},pad:null,
   colorBy:'pad',GAMMA_INK:['#000','#111'],setColor:async m=>{c.colorBy=m},keyNav:noop,
   UK:{grid:'#4f7584',gridA:[.3,.12],depth:'#566b78',neutral:'#3d4f5b',none:'#7b8e9a',lit:'#0d8577',on:'#14212b',padOn:'#14212b',padRing:'#ffffff',glow:0,quake:'#d6336c'},
   sectionOn:false,padUrl:()=>'pad.html?embedded=1',
-  rackHover:null,placeRackButtons:noop,loadArea:async()=>{},areaTitle:'Test area · Below the surface',showQuakes:false,areaName:''
+  rackHover:null,placeRackButtons:noop,loadArea:async()=>{},areaTitle:'Test area · Below the surface',showQuakes:false,areaName:'',
+  // the geology layers and fluorescence (none here): geo-models.js is not loaded
+  geo:null,geoIds:new Set(),geoFocus:null,showFluor:false,setFluor:noop
 };
 vm.createContext(c);
 vm.runInContext(between('function selectPad(id)','function renderPanel'),c);

@@ -6,6 +6,8 @@
 //   Rock type    the log's lithology column: the rock at each depth
 //   Porosity     the log's Porosity cells: where the bar ends, %
 //   Oil show     the log's Oil Show symbols, dead to strong
+//   Fluorescence the sample descriptions' fluorescence and cut, none to bright
+//                (scripts/build_fluor.py: a pad file's well `fluor`)
 //   curves       every other curve-track curve the logs hold (ROP, total gas,
 //                C1, ...), by kind, each on its own scale
 //
@@ -27,6 +29,7 @@ const BASE = [
   { k: 'rock', t: 'Rock type', short: 'Rock type', kind: 'cat' },
   { k: 'por', t: 'Porosity', short: 'Porosity', u: '%', kind: 'por' },
   { k: 'show', t: 'Oil show', short: 'Oil show', kind: 'show' },
+  { k: 'fluor', t: 'Fluorescence', short: 'Fluor.', kind: 'fluor' },
 ];
 const dark = () => { const d = document.documentElement; return !!(d && d.dataset && d.dataset.theme === 'dark'); };
 const SG = () => window.StratumGamma || null;
@@ -76,10 +79,32 @@ addEventListener('storage', e => { if (e.key === KEY) window.dispatchEvent(new C
 // well's LAS gamma as gmd0/gbin/gv (attached from data/gamma.json).
 function track(w, k) {
   if (!w) return null;
+  if (k === 'fluor') return fluorTrack(w);
   const L = w.logs;
   if (L && L.types && Array.isArray(L.types[k]) && L.types[k].some(v => v != null)) return { md0: L.md0, bin: L.bin, v: L.types[k] };
   if (k === 'gamma' && Array.isArray(w.gv)) return { md0: w.gmd0, bin: w.gbin, v: w.gv, est: !!w.gest, from: w.gfrom };
   return null;
+}
+// fluorescence comes as the samples' runs ({iv: [[top, base, level]]}): a
+// metre a bin, the highest level where samples overlap; null where none was
+// described
+const FL_BIN = 1;
+function fluorTrack(w) {
+  const F = w && w.fluor;
+  if (!F || !Array.isArray(F.iv) || !F.iv.length) return null;
+  if (F._t) return F._t;
+  const md0 = Math.floor(F.iv[0][0] / FL_BIN) * FL_BIN, end = Math.max(...F.iv.map(r => r[1])), n = Math.max(1, Math.ceil((end - md0) / FL_BIN));
+  const v = new Array(n).fill(null);
+  for (const [t, b, l] of F.iv) for (let i = Math.max(0, Math.floor((t - md0) / FL_BIN)); i < Math.min(n, Math.ceil((b - md0) / FL_BIN)); i++) v[i] = v[i] == null ? l : Math.max(v[i], l);
+  Object.defineProperty(F, '_t', { value: { md0, bin: FL_BIN, v, from: F.src }, enumerable: false, configurable: true });
+  return F._t;
+}
+// a well's fluorescence: its highest level, and the runs at or above `min`
+function fluor(w, min = 1) {
+  const F = w && w.fluor;
+  if (!F || !Array.isArray(F.iv)) return null;
+  const runs = F.iv.filter(r => r[2] >= min);
+  return { top: F.iv.reduce((a, r) => Math.max(a, r[2]), -1), runs, n: F.n || 0, src: F.src || [] };
 }
 const at = (t, md) => { if (!t) return null; const v = t.v[Math.floor((md - t.md0) / t.bin)]; return v == null ? null : v; };
 const has = (w, k) => !!track(w, k);
@@ -90,6 +115,7 @@ function available(wells) {
   for (const w of wells || []) {
     if (w.logs && w.logs.types) for (const [k, a] of Object.entries(w.logs.types)) if (a.some(v => v != null)) n.set(k, (n.get(k) || 0) + 1);
     if (Array.isArray(w.gv)) n.set('gamma', (n.get('gamma') || 0) + 1);
+    if (fluorTrack(w)) n.set('fluor', (n.get('fluor') || 0) + 1);
   }
   const base = BASE.filter(b => n.has(b.k)).map(b => b.k);
   const curves = [...n.keys()].filter(k => !BASE.some(b => b.k === k)).sort((a, b) => n.get(b) - n.get(a) || def(a).t.localeCompare(def(b).t));
@@ -108,6 +134,7 @@ function pick(wells) {
 function scale(k, bc) {
   if (k === 'por') return { lo: 0, hi: 24, p50: 12 };
   if (k === 'show') return { lo: 0, hi: 4, p50: 2 };
+  if (k === 'fluor') return { lo: 0, hi: 3, p50: 1.5 };
   if (k === 'gamma' && bc) return bc;
   const s = SK && SK.scales && SK.scales[k];
   return s || (k === 'gamma' && bc) || null;
@@ -116,6 +143,10 @@ const POR = { light: ['#cfe3f3', '#a9cde9', '#7fb3dc', '#5797cb', '#357cb7', '#1
               dark: ['#1d3a55', '#24527a', '#2b6b9e', '#3586c0', '#4aa2da', '#6cbbe8', '#96d2f1', '#c4e7f8'] };
 const SHOW = { light: ['#9aa4ab', '#e3cd7a', '#d9a03b', '#b9651c', '#7a300c'], dark: ['#64727a', '#7a6a32', '#b5862f', '#e09a35', '#ffbe5c'] };
 const SHOW_NAMES = ['Dead', 'Questionable', 'Weak', 'Moderate', 'Strong'];
+// fluorescence: none stated, weak (or a cut alone), fluorescence, bright; a
+// yellow-green glow on the dark theme, deepening greens on the light one
+const FLUOR = { light: ['#a7b3ba', '#b4c95a', '#6aa312', '#2f7300'], dark: ['#56666f', '#8fae4f', '#c9ef4f', '#f5ff8c'] };
+const FLUOR_NAMES = ['None stated', 'Weak or a cut', 'Fluorescence', 'Bright'];
 // rock types in the usual mud-log colours; pale ones a shade deeper on the light theme
 const ROCK = { sandstone: '#e8c33b', siltstone: '#c49a5e', shale: '#7f9470', claystone: '#9cab8e', limestone: '#5d9fd6',
   dolomite: '#a77fd0', anhydrite: '#e48fa4', gypsum: '#d79ab9', salt: '#9fb4c7', coal: '#262626', chert: '#b5651d',
@@ -137,6 +168,7 @@ function ink(k, v, s) {
   if (k === 'rock') return rockInk(rockTerm(v));
   if (k === 'por') return ramp(POR[dark() ? 'dark' : 'light'], Math.min(1, v / 24));
   if (k === 'show') return SHOW[dark() ? 'dark' : 'light'][Math.max(0, Math.min(4, Math.round(v)))];
+  if (k === 'fluor') return FLUOR[dark() ? 'dark' : 'light'][Math.max(0, Math.min(3, Math.round(v)))];
   const g = SG();
   if (!g || !s) return null;
   return g.ink(v, s);
@@ -147,13 +179,15 @@ function height(k, v, s) {
   if (v == null) return 0;
   if (k === 'rock') return 1;
   if (k === 'show') return (Math.round(v) + 1) / 5;
+  if (k === 'fluor') return (Math.round(v) + 1) / 4;
   if (k === 'por') return Math.max(.08, Math.min(1, v / 24));
   if (!s) return .5;
   return Math.max(.06, Math.min(1, (v - Math.min(0, s.lo)) / ((s.hi - Math.min(0, s.lo)) || 1)));
 }
 // a reading in words
 function words(k, v) {
-  if (v == null) return k === 'rock' ? 'no rock described' : k === 'show' ? 'no show' : 'no reading';
+  if (v == null) return k === 'rock' ? 'no rock described' : k === 'show' ? 'no show' : k === 'fluor' ? 'no sample described' : 'no reading';
+  if (k === 'fluor') return ['No fluorescence stated', 'Weak fluorescence or a cut', 'Fluorescence', 'Bright fluorescence'][Math.max(0, Math.min(3, Math.round(v)))];
   if (k === 'rock') return rockName(v);
   if (k === 'por') return fmt(v, 1) + ' % porosity';
   if (k === 'show') return (SHOW_NAMES[Math.round(v)] || '?') + ' show';
@@ -210,6 +244,7 @@ function keyHtml(k, s, rocks) {
     const list = (rocks || []).slice(0, 10);
     return `<div class="lg-sw">${list.map(i => `<span><b style="background:${rockInk(rockTerm(i))}"></b>${esc(rockName(i))}</span>`).join('') || '<span>No rocks described here</span>'}</div>`;
   }
+  if (k === 'fluor') return `<div class="lg-sw">${FLUOR_NAMES.map((n, i) => `<span><b style="background:${FLUOR[dark() ? 'dark' : 'light'][i]}"></b>${n}</span>`).join('')}</div>`;
   if (k === 'show') return `<div class="lg-sw">${SHOW_NAMES.map((n, i) => `<span><b style="background:${SHOW[dark() ? 'dark' : 'light'][i]}"></b>${n}</span>`).join('')}</div>`;
   if (k === 'por') {
     const st = POR[dark() ? 'dark' : 'light'];
@@ -234,6 +269,7 @@ function about(k) {
   if (k === 'rock') return 'Rock type: the mud log’s lithology column, the rock at each depth (a horizontal log’s from its cross-section where the well crosses it).';
   if (k === 'por') return 'Porosity: the mud log’s Porosity cells, where the bar ends (0–24 %, a cell every 3 %).';
   if (k === 'show') return 'Oil show: the mud log’s Oil Show symbols, dead to strong, each reaching down to the next sample.';
+  if (k === 'fluor') return 'Fluorescence: what the sample descriptions say of fluorescence and cut (and a printout’s Fluorescence and Cut symbols), over each sample’s interval: bright, fluorescence, weak or a cut alone, or none stated.';
   return def(k).t + ': the well’s log curve, averaged every ' + ((SK && SK.bin_m) || 2) + ' m of MD; the scale spans every log in the local set (P2–P98).';
 }
 
@@ -254,5 +290,5 @@ if (!document.getElementById('lg-style')) {
 
 window.StratumLogs = { BASE, KEY, skReady, sk: () => SK, isLocalPad, isLocalWell, isSkPad, isDropPad, isDropWell, padUrl, wellUrl, wellId,
   def, current, set, track, at, has, available, pick, scale, ink, height, words, menu, stepKey, keyHtml, rocksIn, about,
-  rockName, rockInk, rockTerm, SHOW_NAMES };
+  rockName, rockInk, rockTerm, SHOW_NAMES, fluor, FLUOR_NAMES };
 })();

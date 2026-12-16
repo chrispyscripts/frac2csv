@@ -170,7 +170,7 @@ function assemble(d, row) {
   }
   const logs = row && row.logs ? row.logs : null;
   return { well: w, pad: d.pad || {}, traj, az, stages, heel, td: Math.max(end ? end.md : 0, w.td_m || 0), gamma: null, nCurves: stages.filter(s => s.curves).length, units: d.units || {},
-           logs, lw: { logs } };
+           logs, fluor: row && row.fluor ? row.fluor : null, lw: { logs, fluor: row && row.fluor ? row.fluor : null } };
 }
 
 function attachGamma() {
@@ -181,7 +181,7 @@ function attachGamma() {
         lo: (GAMMA.scale && GAMMA.scale.lo) || 70, hi: (GAMMA.scale && GAMMA.scale.hi) || 180, p50: GAMMA.scale ? GAMMA.scale.p50 : null }
     : null;
   // the well as logs.js reads it: its WellSight log, or its BC gamma
-  W.lw = { logs: W.logs, gv: W.gamma ? W.gamma.v : null, gmd0: W.gamma ? W.gamma.md0 : null, gbin: W.gamma ? W.gamma.bin : null, gest: W.gamma ? W.gamma.estimated : false };
+  W.lw = { logs: W.logs, fluor: W.fluor, gv: W.gamma ? W.gamma.v : null, gmd0: W.gamma ? W.gamma.md0 : null, gbin: W.gamma ? W.gamma.bin : null, gest: W.gamma ? W.gamma.estimated : false };
 }
 // the log type shown: the one chosen, if this well has it, else the first it has
 const logType = () => (SL && W ? SL.pick([W.lw]) : 'gamma');

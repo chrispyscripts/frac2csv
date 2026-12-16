@@ -309,7 +309,7 @@ function features() {
       if (!w.path || w.path.length < 2) continue;
       const props = { wa: w.wa, name: w.name, uwi: w.uwi || "", td: w.td, tvd: w.tvd, lateral: w.lateral,
                       stages: w.stages || 0, ports: w.ports || 0, logs: w.logs || 0, ws: w.ws || 0, stations: w.stations || 0,
-                      comments: w.comments || 0, est: w.est || 0, prov: w.prov || "", charts: w.charts || 0, color: p.color, pad: p.name };
+                      comments: w.comments || 0, est: w.est || 0, prov: w.prov || "", charts: w.charts || 0, fl: w.fl || 0, color: p.color, pad: p.name };
       lines.push({ type: "Feature", geometry: { type: "LineString", coordinates: w.path }, properties: props });
       toes.push({ type: "Feature", geometry: { type: "Point", coordinates: w.path[w.path.length - 1] }, properties: props });
     }
@@ -701,6 +701,7 @@ function openWell(p, lngLat) {
       : p.stages ? `${p.stages} with treatment curves` : "no treatment curves loaded yet",
     !sk && p.logs ? `${p.logs} log tracks` : null,
     p.est ? "path estimated from the surface and bottom hole (no survey)" : p.stations ? `${p.stations} survey stations` : null,
+    p.fl > 0 ? ["", "weak fluorescence or a cut", "fluorescence", "bright fluorescence"][p.fl] + " in its samples" : null,
   ].filter(Boolean);
   const id = sk ? "Licence " + String(p.wa).replace(/^SKAB/, "").replace(/^SK/, "").replace(/-\d+$/, "") + (p.prov === "AB" ? " (AB)" : "") : "WA " + p.wa;
   popup = new maplibregl.Popup({ closeButton: true, maxWidth: "320px" })
@@ -845,6 +846,7 @@ if (new URLSearchParams(location.search).get("show") === "1") {
 <script src="grids.js"></script>
 <link rel="stylesheet" href="cluster-underground.css">
 <script src="gamma-palettes.js"></script>
+<script src="geo-models.js"></script>
 <script src="cluster-underground.js"></script>
 <script src="wellsection-host.js"></script>
 <script src="menu.js"></script>
@@ -855,5 +857,6 @@ if (new URLSearchParams(location.search).get("show") === "1") {
 <script src="data-link.js"></script>
 <script src="data-window.js"></script>
 <script src="map-stages.js"></script>
+<script src="map-geology.js"></script>
 </body>
 </html>
