@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="theme.js"></script>
+<title>StripView</title>
+<link rel="stylesheet" href="stripview.css">
+</head>
+<body>
+<div class="sv">
+  <header class="sv-head">
+    <div class="sv-id">
+      <div class="sv-title"><span class="sv-mark">StripView</span> <span id="sv-name">Loading…</span></div>
+      <div class="sv-sub" id="sv-sub"></div>
+    </div>
+    <nav class="sv-prints" id="sv-prints" aria-label="This well's printouts" hidden></nav>
+    <div class="sv-tools">
+      <label class="sv-zoom">Zoom <input type="range" id="sv-zoom" min="0" max="100" value="40" aria-label="Zoom"></label>
+      <span class="sv-scale" id="sv-scale"></span>
+      <button type="button" id="sv-fit" title="Fit the strip's height to the window">Fit</button>
+      <button type="button" id="sv-curves" aria-pressed="false" title="Show only the printout's curve track">Curve track</button>
+      <label class="sv-goto">MD <input type="number" id="sv-md" step="1" placeholder="go to" aria-label="Go to a measured depth, m"></label>
+      <button type="button" id="sv-follow" aria-pressed="true" title="Keep with the well section: its well, and its cursor">Follow section</button>
+      <a id="sv-pdf" class="sv-btn" target="_blank" rel="noopener" aria-disabled="true" title="The stitched strip as one PDF page (vector)">PDF ↗</a>
+      <a id="sv-orig" class="sv-btn" target="_blank" rel="noopener" aria-disabled="true" title="The printout as it was printed, every page">Original ↗</a>
+      <span data-theme-toggle></span>
+    </div>
+  </header>
+  <div class="sv-msg" id="sv-msg" hidden></div>
+  <main class="sv-body" id="sv-body">
+    <div class="sv-inner" id="sv-inner">
+      <div class="sv-ruler" id="sv-ruler"></div>
+      <div class="sv-strip" id="sv-strip"></div>
+      <div class="sv-cross" id="sv-cross" hidden><span id="sv-cross-md"></span></div>
+      <div class="sv-mark-md" id="sv-mark" hidden><span id="sv-mark-md"></span></div>
+    </div>
+  </main>
+  <footer class="sv-foot" id="sv-foot"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="logs.js"></script>
+<script src="stripview.js"></script>
+</body>
+</html>

@@ -87,6 +87,8 @@ async function load(wa) {
   if (!metrics) W.mrows = [];                 // no numbers to wait for
   attachGamma();
   syncUrl(); header(); render(); announce();
+  // an open StripView follows this section to its well
+  if (window.StratumStrip) StratumStrip.well(WA);
   if (!GAMMA) getJSON('data/gamma.json').then(g => { GAMMA = g; if (W && my === seq) { attachGamma(); header(); render(); } }).catch(() => {});
   // the stages' numbers, worked out from their curves and checked against the filing
   if (metrics) FVM.rows(padId, WA).then(rows => {
@@ -637,6 +639,9 @@ function band(s, color, opacity, width) {
   return `<polyline points="${ms.map(p => `${G.X(p.vs).toFixed(1)},${G.Y(p.tvd).toFixed(1)}`).join(' ')}" fill="none" stroke="${color}" stroke-opacity="${opacity}" stroke-width="${width}" stroke-linecap="butt"/>`;
 }
 function drawHover() {
+  // an open StripView on this well marks the same depth (a cursor that came
+  // from StripView, or another view, is not sent back)
+  if (window.StratumStrip && !(hover && hover.ext)) StratumStrip.at(WA, hover && hover.md != null ? hover.md : null);
   const hl = document.getElementById('ws-hl');
   if (!hl || !G) return;
   const out = [];
@@ -925,6 +930,10 @@ function header() {
     : W.gamma ? (W.gamma.estimated ? 'Gamma estimated from offset logs' : 'Gamma from this well’s LAS log') : 'No gamma log on file for this well';
   // a WellSight well has no frac charts or stage report
   $('ws-charts').hidden = !!W.logs && !W.stages.length; $('ws-report').hidden = !!W.logs && !W.stages.length;
+  // StripView: the well's mud-log printouts, where this computer has them
+  const prints = !!(W.logs && (W.logs.src || []).some(x => x.log === 'printout' && x.file));
+  $('ws-strip').hidden = true;
+  if (prints && window.StratumStrip) StratumStrip.ready.then(ok => { $('ws-strip').hidden = !ok; });
   document.querySelector('[data-mode=lateral]').disabled = W.heel == null;
   const ms = $('ws-metric');
   if (FVM) {
@@ -974,6 +983,11 @@ $('ws-report').onclick = () => {
   const url = `report.html?wa=${encodeURIComponent(WA)}`, w = window.open(url, 'stratum-report');
   if (w) { try { w.focus(); } catch (e) { /* the browser decides */ } }
   else note(`Your browser blocked the report window. <a href="${url}" target="_blank" rel="noopener">Open the stage report</a>`);
+};
+$('ws-strip').onclick = () => {
+  if (!WA || !window.StratumStrip) return;
+  const md = hover && hover.md != null ? hover.md : W && W.heel != null ? W.heel : null;
+  if (!StratumStrip.open(WA, md)) note('Your browser blocked the StripView window. Allow pop-ups for FracView and try again.');
 };
 $('ws-png').onclick = () => savePng().catch(() => note('The picture could not be made in this browser.'));
 $('ws-curves').onclick = () => { curvesOn = !curvesOn; savePrefs(); hover = null; render(); };
@@ -1185,6 +1199,8 @@ async function savePng() {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
+// StripView's cursor: the same MD here
+if (window.StratumStrip) StratumStrip.onStrip((wa, md) => cursorTo(wa, md));
 // the wine rack's line on this well moved (null: it is off this well)
 function cursorTo(wa, md) {
   EXT = md == null || !isFinite(md) ? null : { wa: String(wa), md: +md };

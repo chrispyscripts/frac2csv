@@ -721,6 +721,8 @@ function openWell(p, lngLat) {
     if (pt.y > h - 70) map.panBy([0, pt.y - h * 0.55], { duration: 350 });
   };
   popup.getElement().querySelector(".view").addEventListener("click", view);
+  // StripView: the well's original mud-log printout, where this computer has the printouts
+  if (sk && (p.logs || p.ws) && window.StratumStrip) popup.getElement().querySelector(".acts").append(StratumStrip.button(p.wa));
   dataWindowButton(p, popup.getElement());
   if (window.stratumMapExtras) stratumMapExtras.wellPopup(p, popup.getElement());
   view();
@@ -857,6 +859,7 @@ if (new URLSearchParams(location.search).get("show") === "1") {
 <script src="data-link.js"></script>
 <script src="data-window.js"></script>
 <script src="map-stages.js"></script>
+<script src="stripview-link.js"></script>
 <script src="map-geology.js"></script>
 </body>
 </html>

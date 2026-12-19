@@ -11,13 +11,20 @@ support already, so this is a local-verification tool only.
 
 --mount serves a folder outside public/ under a URL prefix: the Saskatchewan
 set (build_sk.py) lives outside the repo, so it can only be seen this way.
+
+--strips FOLDER (any number) --lab LAB_FOLDER [--strip-cache FOLDER] turn on
+StripView (strips.py): a well's mud-log printouts, found under the folders and
+stitched by the Lab into one long strip, at /api/strips/. Local only: the
+printouts are not public data.
 """
 import http.server, os, re, socketserver, sys
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "public")
 
 
 MOUNTS = []          # (url prefix, folder), longest prefix first
+STRIPS = None        # strips.Strips, with --strips
 
 
 class RangeHandler(http.server.SimpleHTTPRequestHandler):
@@ -32,6 +39,36 @@ class RangeHandler(http.server.SimpleHTTPRequestHandler):
                 full = os.path.abspath(os.path.join(folder, *[p for p in rest.split("/") if p not in ("", ".", "..")]))
                 return full if full.startswith(folder) else folder
         return super().translate_path(path)
+
+    def do_GET(self):
+        u = urlsplit(self.path)
+        if STRIPS is not None and u.path.startswith("/api/strips/"):
+            code, ctype, body = STRIPS.handle(u.path, parse_qs(u.query))
+            if isinstance(body, str):                 # a file: the PDF itself
+                try:
+                    f = open(body, "rb")
+                except OSError as e:
+                    code, ctype, body = 403, "text/plain", str(e).encode()
+                else:
+                    size = os.path.getsize(body)
+                    self.send_response(code)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    with f:
+                        while True:
+                            chunk = f.read(256 * 1024)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                    return
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        return super().do_GET()
 
     def end_headers(self):
         self.send_header("Accept-Ranges", "bytes")
@@ -93,14 +130,26 @@ class Server(socketserver.ThreadingTCPServer):
 
 if __name__ == "__main__":
     args, port = sys.argv[1:], int(os.environ.get("PORT", 8791))
+    strip_roots, lab, cache = [], None, None
     while args:
         a = args.pop(0)
         if a == "--mount" and args:
             prefix, folder = args.pop(0).split("=", 1)
             MOUNTS.append(("/" + prefix.strip("/"), os.path.abspath(os.path.expanduser(folder))))
+        elif a == "--strips" and args:
+            strip_roots.append(args.pop(0))
+        elif a == "--lab" and args:
+            lab = args.pop(0)
+        elif a == "--strip-cache" and args:
+            cache = args.pop(0)
         elif a.isdigit():
             port = int(a)
     MOUNTS.sort(key=lambda m: -len(m[0]))
+    if strip_roots:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import strips
+        STRIPS = strips.Strips(strip_roots, lab, cache)
+        print("StripView: %d printouts under %s" % (len(STRIPS.index()), ", ".join(STRIPS.roots)))
     with Server(("127.0.0.1", port), RangeHandler) as httpd:
         print("serving %s on http://127.0.0.1:%d (Range supported)" % (os.path.abspath(ROOT), port))
         for prefix, folder in MOUNTS:
