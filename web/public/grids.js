@@ -12,6 +12,12 @@
 // signed-in site is deployed with it there. Where it is not there the levels
 // simply don't load and the map goes on without them; where it is, they draw
 // as part of the DLS, under ISC's source notice.
+//
+// The Alberta DLS (ab_*) is the Alberta Township System (AltaLIS ATS v4.1
+// polygons), Open Government Licence - Alberta: it may be shown with its
+// attribution. It is large (5.7M LSDs), so it too is built outside the repo
+// (scripts/grids/build_abgrid.sh), mounted and deployed at data/abgrid/, and
+// probed the same way.
 
 // MapLibre 4 wants a promise-returning protocol handler. pmtiles 3 still exposes
 // `.tile`, but that is the v3 callback shim (it returns {cancel}, not a promise)
@@ -35,6 +41,8 @@ const lineOpacity = L => L.op * (dark() ? 1 : 0.6);
 // sk: from the Saskatchewan set, which lives at data/skgrid/ where it is at all.
 const SK_DIR = 'data/skgrid/';
 const SK_NOTICE = 'Source: Information Services Corporation, SaskGrid Township Fabric Map.';
+const AB_DIR = 'data/abgrid/';
+const AB_NOTICE = 'Contains information licensed under the Open Government Licence – Alberta (ATS v4.1, AltaLIS)';
 const SK_DISCLAIMER = 'The incorporation of data sourced from the Information Services Corporation within this product shall not be construed as constituting an endorsement by the Information Services Corporation of such product.';
 const LEVELS = [
   { id:'nts_pri',  fam:'nts', z:4,    w:2.4, op:.85, deg:[8, 4]            },
@@ -52,9 +60,13 @@ const LEVELS = [
   { id:'sk_sec',   fam:'dls', z:11,   w:1.0, op:.5,  deg:[0.0235, 0.01447], sk:true },
   { id:'sk_qtr',   fam:'dls', z:12,   w:0.85,op:.42, deg:[0.01174, 0.00724],sk:true },
   { id:'sk_lsd',   fam:'dls', z:13,   w:0.7, op:.34, deg:[0.00587, 0.00362],sk:true },
+  // Alberta: the BC levels (sizes at 54N, the middle of its oil country)
+  { id:'ab_twp',   fam:'dls', z:8,    w:1.6, op:.72, deg:[0.1476, 0.0872],   ab:true },
+  { id:'ab_sec',   fam:'dls', z:11,   w:1.0, op:.5,  deg:[0.0246, 0.01446],  ab:true },
+  { id:'ab_lsd',   fam:'dls', z:13,   w:0.7, op:.34, deg:[0.00615, 0.00362], ab:true },
 ];
 const BY_ID = Object.fromEntries(LEVELS.map(l => [l.id, l]));
-const archive = L => (L.sk ? SK_DIR : 'data/grids/') + L.id + '.pmtiles';
+const archive = L => (L.sk ? SK_DIR : L.ab ? AB_DIR : 'data/grids/') + L.id + '.pmtiles';
 
 const MIN_LABEL_PX = 46;    // smaller than this and the text does not fit the cell
 const MAX_LABEL_PX = 2600;  // bigger than this and the level's label is off-screen anyway
@@ -84,14 +96,18 @@ async function probe(L) {
 
 // The SK set is all there or not at all, and on the live site it is never there:
 // ask for its township archive once, and the rest only if that one came back.
+// (Alberta's set the same: its township archive first, the rest if it came back)
 async function probeAll() {
-  const bc = LEVELS.filter(L => !L.sk), sk = LEVELS.filter(L => L.sk);
-  const [found, first] = await Promise.all([Promise.all(bc.map(probe)), probe(sk[0])]);
-  const skFound = first ? [first, ...await Promise.all(sk.slice(1).map(probe))] : [];
+  const bc = LEVELS.filter(L => !L.sk && !L.ab), sk = LEVELS.filter(L => L.sk), ab = LEVELS.filter(L => L.ab);
+  const [found, first, abFirst] = await Promise.all([Promise.all(bc.map(probe)), probe(sk[0]), probe(ab[0])]);
+  const [skFound, abFound] = await Promise.all([
+    first ? Promise.all(sk.slice(1).map(probe)).then(r => [first, ...r]) : [],
+    abFirst ? Promise.all(ab.slice(1).map(probe)).then(r => [abFirst, ...r]) : []]);
   const missing = bc.filter((L, i) => !found[i]).map(L => L.id);
   if (first) missing.push(...sk.filter(L => !skFound.includes(L)).map(L => L.id));
+  if (abFirst) missing.push(...ab.filter(L => !abFound.includes(L)).map(L => L.id));
   if (missing.length) console.warn('survey grid: no archive for ' + missing.join(', '));
-  return LEVELS.filter(L => found.includes(L) || skFound.includes(L));
+  return LEVELS.filter(L => found.includes(L) || skFound.includes(L) || abFound.includes(L));
 }
 
 function addLayers(levels) {
@@ -102,7 +118,7 @@ function addLayers(levels) {
   for (const L of [...levels].reverse()) {
     // the attribution control shows a source's notice while its layers are drawn
     map.addSource(L.id, Object.assign({ type: 'vector', url: 'pmtiles://' + archive(L) },
-                                      L.sk ? { attribution: SK_NOTICE } : {}));
+                                      L.sk ? { attribution: SK_NOTICE } : L.ab ? { attribution: AB_NOTICE } : {}));
     // An invisible fill per level, purely to hit-test against: these are LINE
     // layers, so querying a point only finds a cell when the cursor is on its
     // boundary -- the readout needs the cell the cursor is INSIDE.
@@ -224,10 +240,10 @@ function describe(s) {
     else if (blk)                   loc = `${blk}/`;
     rows.push(['NTS', loc + map_]);
   }
-  // BC and SK never overlap, so whichever province is under the cursor answers.
+  // BC, Alberta and SK never overlap, so whichever province is under the cursor answers.
   // SK adds the quarter section, shown until the LSD level is drawn; a few SK
   // townships, ranges and sections carry a letter (a fractional survey), kept.
-  const dl = id => s['dls_' + id] || s['sk_' + id] || {};
+  const dl = id => s['dls_' + id] || s['sk_' + id] || s['ab_' + id] || {};
   const twp = dl('twp').label, sec = dl('sec').label, lsd = dl('lsd').n,
         quarter = s.sk_qtr && s.sk_qtr.label;
   const padn = (v, n) => String(v).replace(/^\d+/, d => d.padStart(n, '0'));

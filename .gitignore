@@ -14,3 +14,5 @@ build/
 web/public/data/skgrid/
 web/public/data/grids/sk_*
 *.skgrid.geojsonl
+# Alberta Township System grid (OGL - Alberta, but 280 MB) -- built outside the repo
+web/public/data/abgrid/
