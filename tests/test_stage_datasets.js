@@ -67,6 +67,23 @@ const range = (a, b, step) => { const out = []; for (let x = a; x <= b + 1e-9; x
   W = C.windowFor('stage', m, '99', ['gamma']);
   assert.equal(W.win, 'lateral'); assert.match(W.note, /not on file/, 'a stage with no depth: the lateral, and why');
 
+  // a stack pointed at a well, not a stage: its lateral, or the whole well when it has
+  // no stages and its logs lie mostly above the heel
+  assert.equal(C.soloWin(m, ['gamma']), 'lateral', 'a well with stages: its lateral');
+  {
+    const mdv = range(280, 2060, 2);
+    const file = { well: { wa: '90001', name: 'TEST SHORT HZ', heel_md: 2036, td_m: 2233 }, stages: [],
+      logs: [{ name: 'Gamma ray', mnemonic: 'GR', unit: 'API', md: mdv, v: mdv.map(x => 80 + (x % 50)) },
+        { name: 'Caliper', mnemonic: 'CALI', unit: 'mm', md: range(2000, 2230, 2), v: range(2000, 2230, 2).map(() => 160) }] };
+    const nm = C.buildModel('90001', file, null, null, null);
+    assert.equal(C.soloWin(nm, ['gamma']), 'well', 'a mud log stopped at the heel: the whole well');
+    assert.equal(C.soloWin(nm, ['las:Caliper']), 'lateral', 'a log along the lateral: the lateral');
+    assert.equal(C.soloWin(nm, []), 'lateral', 'nothing stacked yet: the lateral');
+    const w = C.windowFor(C.soloWin(nm, ['gamma']), nm, null, ['gamma']);
+    assert.deepEqual([w.lo, w.hi, w.win, w.note], [280, 2233, 'well', ''], 'the whole log, down to TD');
+    assert.equal(C.soloWin({ ...nm, heel: null }, ['gamma']), 'lateral', 'no heel on file: windowFor shows the well anyway');
+  }
+
   // the picker: what the well has, the usual curves it lacks (disabled, with why), comments
   let cat = C.catalogue(m, ['gamma']);
   const opt = k => cat.find(o => o.kind === k);

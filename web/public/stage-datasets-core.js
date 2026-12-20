@@ -318,6 +318,21 @@ function windowFor(win, m, label, kinds = []) {
   return out(lo, hi, 'well', win === 'well' ? '' : note || 'Neither this well’s lateral nor its stages are on file.');
 }
 
+// the window a stack pointed at a well (not a stage) opens on: its lateral, or
+// the whole well when the well has no stages and the datasets lie mostly above
+// the heel (a vertical log, a mud log stopped at the heel): the lateral would
+// show next to none of them
+function soloWin(m, kinds = []) {
+  if (!m || m.stages.length || m.heel == null || m.td == null || !(m.td > m.heel)) return 'lateral';
+  let up = 0, all = 0;
+  for (const k of kinds) {
+    const ds = m.sets.get(k);
+    if (!ds || !isFinite(ds.lo) || !isFinite(ds.hi) || !(ds.hi > ds.lo)) continue;
+    all += ds.hi - ds.lo; up += Math.max(0, Math.min(ds.hi, m.heel - 50) - ds.lo);
+  }
+  return all > 0 && up / all > 0.5 ? 'well' : 'lateral';
+}
+
 // ticks along lo..hi, at least `minPx` apart on `px` pixels
 function ticks(lo, hi, px, minPx = 70) {
   const step = niceStep((hi - lo) * minPx / Math.max(1, px));
@@ -403,5 +418,5 @@ function stageFacts(w, label) {
 
 window.StageDatasetsCore = { HALF, WINS, WIN_NAMES, BC_GAMMA, LAS_COMMON, LAS_UNITS, NO_FILE, NO_COMMENTS, unitName, depthOf, stageLists, depthIn, stagesIn,
   run, binned, extent, cover, spacing, niceStep, robust, robustIn, cleanComments, commentsIn, lanes, gammaEntry, needsGammaFile, buildModel, emptyModel,
-  catalogue, about, resolve, sanitizeStack, sameStack, expected, windowFor, ticks, valueAt, slice, fmtM, along, stagePoints, stageFacts };
+  catalogue, about, resolve, sanitizeStack, sameStack, expected, windowFor, soloWin, ticks, valueAt, slice, fmtM, along, stagePoints, stageFacts };
 })();

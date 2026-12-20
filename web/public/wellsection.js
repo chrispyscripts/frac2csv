@@ -377,10 +377,18 @@ function render() {
   if (W.traj.length < 2) { empty('No directional survey on file for this well, so there is no path to draw.'); return; }
   $('ws-empty').hidden = true;
   const w = W.well, elev = w.elev_m != null && isFinite(w.elev_m) ? +w.elev_m : null;
-  const lateralMode = mode === 'lateral' && W.heel != null;
+  const lateralMode = shownMode() === 'lateral';
   K = inks();
   const LK = logType(), LR = logRun(), LS = LR ? logScale(LK) : null;
-  const track = LR && Ht >= 210 ? 50 : 0, gap = track ? 10 : 0;
+  // a reading's bar, 0..1 of a strip's width: BC gamma on a fixed API scale, a mud log by logs.js
+  const bcGamma = LK === 'gamma' && !W.logs && W.gamma;
+  // a curve (gamma, drill time, gas...): a line along its bars' tips, as a log draws it,
+  // on this well's own range of it (its colours stay on the set's scale, to compare wells)
+  const isCurve = bcGamma || !SL || (SL.def(LK) || {}).kind === 'ramp';
+  const WS = isCurve && !bcGamma && LR ? ownRange(LR.v) : null;
+  const hOf = v => (WS ? Math.max(.03, Math.min(1, (v - WS.lo) / (WS.hi - WS.lo))) : bcGamma || !SL ? Math.min(1, v / GR_MAX) : SL.height(LK, v, LS));
+  const curveLine = runs => runs.filter(r => r.length > 1).map(r => `<polyline points="${r.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' ')}"/>`).join('');
+  const track = !LR || Ht < 120 ? 0 : Math.round(Math.max(34, Math.min(110, Ht * 0.18))), gap = track ? 8 : 0;
   // each stage's pressure over its rate, along the top, where the lateral is
   const hasCurves = W.stages.some(s => s.series), strip = curvesOn && hasCurves && Ht >= 230 ? Math.round(Math.max(48, Math.min(86, Ht * 0.2))) : 0;
   const sy0 = 8, sy1 = sy0 + strip;
@@ -479,6 +487,33 @@ function render() {
     out.push(`<g stroke-width="5"${LR.est ? ' stroke-dasharray="7 4"' : ''}>${segs.join('')}</g>`);
   }
 
+  // the log beside the hole where it runs steep: the strip under the section has
+  // no room for that stretch, so its readings stand out sideways from the hole,
+  // a bar's length and colour both the reading (on the side with more room)
+  let besideN = 0;
+  if (LR && !lateralMode) {
+    const px = X(0), dir = x1 - px >= px - x0 ? 1 : -1, off = 7, tw_ = Math.max(30, Math.min(64, (x1 - x0) * 0.14));
+    const bars = [], runs = [];
+    let last = -2;
+    LR.v.forEach((v, i) => {
+      if (v == null) return;
+      const m0 = LR.md0 + i * LR.bin;
+      if (!W.logs && m0 + LR.bin < heel - 200) return;
+      const a = at(m0), b = at(m0 + LR.bin);
+      if (Math.abs(b.vs - a.vs) >= LR.bin * 0.5) return;        // the strip under the section has this stretch
+      const c = logInk(LK, v, LS);
+      if (!c) return;
+      const len = Math.max(1, hOf(v) * tw_), xh = X((a.vs + b.vs) / 2) + dir * off, ya = Y(a.tvd), yb = Y(b.tvd);
+      bars.push(`<rect x="${(dir > 0 ? xh : xh - len).toFixed(1)}" y="${Math.min(ya, yb).toFixed(1)}" width="${len.toFixed(1)}" height="${Math.max(0.8, Math.abs(yb - ya) + 0.3).toFixed(1)}" fill="${c}"/>`);
+      if (i !== last + 1) runs.push([]);
+      runs[runs.length - 1].push([xh + dir * len, (ya + yb) / 2]);
+      last = i;
+    });
+    besideN = bars.length;
+    if (bars.length) out.push(`<g class="ws-beside"${LR.est ? ' opacity=".75"' : ''}><g${isCurve ? ' opacity=".5"' : ''}>${bars.join('')}</g>`
+      + (isCurve ? `<g fill="none" stroke="${K.neutral}" stroke-width="1.1" stroke-linejoin="round">${curveLine(runs)}</g>` : '') + '</g>');
+  }
+
   // stage ticks across the path, at their measured depths
   const ticks = [], placed = [];
   const normal = md => {
@@ -539,16 +574,22 @@ function render() {
   // the log data chosen under the section, on the same along-section axis: a
   // bar's height and colour are both the reading (a rock fills its bar)
   if (track) {
-    const g = W.gamma, bcGamma = LK === 'gamma' && !W.logs && g, d = SL ? SL.def(LK) : { t: 'Gamma ray', u: 'API', kind: 'ramp' };
+    const g = W.gamma, d = SL ? SL.def(LK) : { t: 'Gamma ray', u: 'API', kind: 'ramp' };
     out.push(`<rect x="${x0}" y="${ty0}" width="${x1 - x0}" height="${track}" fill="${K.track}" stroke="var(--line)"/>`);
-    const hOf = v => (bcGamma || !SL ? Math.min(1, v / GR_MAX) : SL.height(LK, v, LS));
     if (bcGamma) for (const a of [100, 200]) {
       const y = ty1 - a / GR_MAX * track;
       out.push(`<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="var(--grid)" stroke-dasharray="3 4"/><text class="ax" x="${x0 - 7}" y="${y + 4}" text-anchor="end">${a}</text>`);
     }
+    else if (WS) {
+      const dg = v => (Math.abs(v) >= 10 ? 0 : Math.abs(v) >= 1 ? 1 : 2);
+      out.push(`<line x1="${x0}" x2="${x1}" y1="${(ty0 + track / 2).toFixed(1)}" y2="${(ty0 + track / 2).toFixed(1)}" stroke="var(--grid)" stroke-dasharray="3 4"/>`
+        + `<text class="ax" x="${x0 - 7}" y="${ty0 + 10}" text-anchor="end">${fmt(WS.hi, dg(WS.hi))}</text>`
+        + `<text class="ax" x="${x0 - 7}" y="${ty1 - 1}" text-anchor="end">${fmt(WS.lo, dg(WS.hi))}</text>`);
+    }
     else if (d.kind === 'ramp' && LS) out.push(`<text class="ax" x="${x0 - 7}" y="${ty0 + 10}" text-anchor="end">${fmt(LS.hi, Math.abs(LS.hi) >= 10 ? 0 : 1)}</text>`);
     else if (LK === 'por') out.push(`<text class="ax" x="${x0 - 7}" y="${ty0 + 10}" text-anchor="end">24%</text>`);
-    const bars = [];
+    const bars = [], runs = [];
+    let last = -2;
     LR.v.forEach((v, i) => {
       if (v == null) return;
       const m0 = LR.md0 + i * LR.bin, a = at(m0), b = at(m0 + LR.bin);
@@ -556,11 +597,16 @@ function render() {
       const xa = X(Math.min(a.vs, b.vs)), xb = X(Math.max(a.vs, b.vs));
       if (xb < x0 || xa > x1) return;
       const h = Math.max(1, hOf(v) * track), c = logInk(LK, v, LS);
-      if (c) bars.push(`<rect x="${xa.toFixed(1)}" y="${(ty1 - h).toFixed(1)}" width="${Math.max(1, xb - xa + .4).toFixed(1)}" height="${h.toFixed(1)}" fill="${c}"/>`);
+      if (!c) return;
+      bars.push(`<rect x="${xa.toFixed(1)}" y="${(ty1 - h).toFixed(1)}" width="${Math.max(1, xb - xa + .4).toFixed(1)}" height="${h.toFixed(1)}" fill="${c}"/>`);
+      if (i !== last + 1) runs.push([]);
+      runs[runs.length - 1].push([(xa + xb) / 2, ty1 - h]);
+      last = i;
     });
-    out.push(`<g clip-path="url(#clipx)"${LR.est ? ' opacity=".75"' : ''}>${bars.join('')}</g>`);
+    out.push(`<g clip-path="url(#clipx)"${LR.est ? ' opacity=".75"' : ''}><g${isCurve ? ' opacity=".55"' : ''}>${bars.join('')}</g>`
+      + (isCurve ? `<g fill="none" stroke="${K.neutral}" stroke-width="1.3" stroke-linejoin="round">${curveLine(runs)}</g>` : '') + '</g>');
     const name = bcGamma || !SL ? 'gamma API' : d.t.toLowerCase() + (d.u && d.kind === 'ramp' ? ' ' + d.u : '');
-    out.push(`<text class="chip" x="${x1 - 8}" y="${ty0 + 14}" text-anchor="end">${esc(name)}${LR.est && g ? ` · estimated from ${g.from && g.from.length ? g.from.length + ' offset log' + (g.from.length > 1 ? 's' : '') : 'offset logs'} (±15 API)` : ''}${!bars.length ? ' · none on the lateral (a steep hole has no room on this axis)' : ''}</text>`);
+    out.push(`<text class="chip" x="${x1 - 8}" y="${ty0 + 14}" text-anchor="end">${esc(name)}${LR.est && g ? ` · estimated from ${g.from && g.from.length ? g.from.length + ' offset log' + (g.from.length > 1 ? 's' : '') : 'offset logs'} (±15 API)` : ''}${!bars.length ? (besideN ? ' · beside the hole, where it runs steep' : ' · none on the lateral (a steep hole has no room on this axis)') : besideN ? ' · and beside the hole where it runs steep' : ''}</text>`);
   }
   let scale = null;
   if (strip) {
@@ -944,8 +990,37 @@ function header() {
   }
   setPressed();
 }
+// the extent this well is drawn at: the saved one, except that a well with no
+// stages whose log lies mostly above the heel opens whole (the lateral would
+// show next to none of it), until the extent is picked for it
+// a curve's own range on a well: its 1st to 99th percentile, from nought when
+// it sits near it (gamma, drill time, gas), else from its low end (mud weight)
+function ownRange(v) {
+  const a = v.filter(x => x != null && isFinite(x)).sort((p, q) => p - q);
+  if (a.length < 3) return null;
+  const q = f => a[Math.min(a.length - 1, Math.max(0, Math.round(f * (a.length - 1))))];
+  let lo = q(0.01), hi = q(0.99);
+  if (lo >= 0 && lo < hi * 0.35) lo = 0;
+  if (!(hi > lo)) hi = lo + (Math.abs(lo) || 1);
+  return { lo, hi: lo + (hi - lo) * 1.05 };
+}
+let modeFor = null;                     // {wa, mode}: the extent picked for this well
+function mostlyAbove(r, heel) {
+  let n = 0, up = 0;
+  r.v.forEach((v, i) => { if (v == null) return; n++; if (r.md0 + (i + 1) * r.bin < heel - 50) up++; });
+  return n > 0 && up / n > 0.5;
+}
+function shownMode() {
+  if (!W) return mode;
+  if (W.heel == null) return 'well';
+  if (modeFor && modeFor.wa === WA) return modeFor.mode;
+  if (mode !== 'lateral' || W.stages.length) return mode;
+  const r = logRun();
+  return r && mostlyAbove(r, W.heel) ? 'well' : mode;
+}
 function setPressed() {
-  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+  const shown = shownMode();
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === shown)));
   document.querySelectorAll('[data-color]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.color === colorBy)));
   const pal = $('ws-palette');
   const ramp = !SL || !W || SL.def(logType()).kind === 'ramp';
@@ -998,7 +1073,7 @@ const toggleComments = open => {
 };
 $('ws-comments').onclick = () => toggleComments(!comOpen);
 $('ws-com-x').onclick = () => { toggleComments(false); $('ws-comments').focus(); };
-document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { mode = b.dataset.mode; savePrefs(); setPressed(); render(); });
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { mode = b.dataset.mode; modeFor = { wa: WA, mode }; savePrefs(); setPressed(); render(); });
 document.querySelectorAll('[data-color]').forEach(b => b.onclick = () => { colorBy = b.dataset.color; savePrefs(); setPressed(); render(); });
 
 function syncUrl() {

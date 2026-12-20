@@ -476,9 +476,10 @@ function draw(c) {
     c.note.textContent = c.m && !c.m.ok ? c.m.err : 'Reading this well’s logs…';
     return;
   }
-  // (no stage: a solo stack pointed at a well shows its lateral)
-  const win = c.label == null && c.win === 'stage' ? 'lateral' : c.win;
+  // (no stage: a stack pointed at a well shows its lateral, or the whole well when its logs lie above the heel)
+  const win = c.label == null && c.win === 'stage' ? C.soloWin(c.m, c.kinds) : c.win;
   const W = c.W = C.windowFor(win, c.m, c.label, c.kinds);
+  c.bar.querySelectorAll('[data-win]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.win === W.win)));
   c.note.hidden = !W.note; c.note.textContent = W.note;
   c.bar.querySelector('.sd-range').textContent = `${fmt(W.lo)}–${fmt(W.hi)} m MD`;
   const ax = canvas(c.axis, HEIGHT.axis);

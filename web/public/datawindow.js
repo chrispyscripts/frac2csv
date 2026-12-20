@@ -58,7 +58,7 @@ function title(c) {
   if (!c.wa) { meta.textContent = 'Point at a well on the map, in the 3D view, the well section or a wine rack, or at a stage once the map is zoomed in.'; return; }
   const name = (c.m && c.m.ok && c.m.name) || c.name || idOf(c.wa);
   const b = document.createElement('b'); b.textContent = name;
-  const s = document.createElement('span'); s.textContent = c.label != null ? ` · stage ${c.label}` : ' · whole lateral';
+  const s = document.createElement('span'); s.textContent = c.label != null ? ` · stage ${c.label}` : ' · the well';
   t.append(b, s);
   const st = c.m && c.label != null ? C().depthIn(c.m.lists || [], c.label) : null;
   meta.textContent = [idOf(c.wa), st ? (st.base - st.top > 0.5 ? `${fmt(st.top, 1)}–${fmt(st.base, 1)} m MD` : `${fmt(st.top, 1)} m MD`) : null,
