@@ -123,5 +123,25 @@ const plain = o => JSON.parse(JSON.stringify(o));
   assert.match(L.keyHtml('rock', null, [1, 0]), /Shale.*Sandstone/s);
   assert.match(L.keyHtml('show'), /Questionable/);
   assert.match(L.keyHtml('c:rop', L.scale('c:rop')), /min\/m/);
+
+  // the AGS Duvernay model along a well: its own group, after the logs' curves,
+  // read from the well's `model`, the zone in words and colours of its own
+  const dv = { logs: sk.logs, model: { md0: 3000, bin: 2, types: { 'm:zone': [10, 10, 9, null, 8], 'm:toc': [3.1, 3.2, 1.9, null, 2.4] } } };
+  assert.deepEqual(plain(L.track(dv, 'm:toc')), { md0: 3000, bin: 2, v: [3.1, 3.2, 1.9, null, 2.4], model: true });
+  assert.equal(L.track(sk, 'm:toc'), null, 'a well outside the model has none');
+  assert.equal(L.at(L.track(dv, 'm:zone'), 3004.5), 9);
+  const withModel = L.available([dv]).map(t => t.k);
+  assert.deepEqual(plain(withModel.slice(-2)), ['m:zone', 'm:toc'], 'the model kinds come last, the zone first');
+  assert.equal(L.def('m:toc').short, 'Model TOC');
+  assert.equal(L.words('m:zone', 8), 'lower Duvernay shale (AGS model)');
+  assert.equal(L.words('m:zone', null), 'outside the Duvernay model');
+  assert.equal(L.words('m:toc', 3.14), 'Model TOC 3.14 wt %');
+  assert.notEqual(L.ink('m:zone', 8), L.ink('m:zone', 10));
+  assert.equal(L.height('m:zone', 9), 1);
+  assert.match(L.keyHtml('m:zone'), /upper Duvernay shale.*middle Duvernay carbonate.*lower Duvernay shale/s);
+  assert.match(L.about('m:toc'), /not a measurement/);
+  const mm = L.menu({ types: L.available([dv]) });
+  const groups = mm.children[1].children.filter(c => c.tag === 'optgroup').map(g => g.label);
+  assert.deepEqual(plain(groups.slice(-1)), ['Duvernay model (AGS)']);
   console.log('PASS: log kinds, runs, colours, words, the menu and its keys');
 })().catch(e => { console.error(e); process.exitCode = 1; });

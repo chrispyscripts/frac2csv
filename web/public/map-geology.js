@@ -13,8 +13,16 @@
 //                 Cooking Lake platform (data/models/shelf.geojson:
 //                 scripts/build_ags_models.py). Open Government Licence –
 //                 Alberta: the AER / AGS is named in the map's attribution.
+//   Duvernay model the AGS Duvernay property model (MOD 2019-02) as a map: one
+//                 property at a time (TOC, porosity, carbonate -- each the
+//                 mean over the formation's thickness -- and the pressure
+//                 gradient, temperature gradient and condensate-gas ratio),
+//                 laid on as an image (data/models/dv_props.json and
+//                 dv_props/<property>-<theme>.png: scripts/build_dv_model.py),
+//                 with its colour key. OGL – Alberta, credited as the shelf is.
 //
-// Both are settings (localStorage stratum.mapFluor, stratum.mapShelf).
+// All are settings (localStorage stratum.mapFluor, stratum.mapShelf,
+// stratum.mapDvProp: the property shown, or none).
 (() => {
 'use strict';
 if (typeof map === 'undefined' || typeof afterLayers !== 'function') return;
@@ -25,6 +33,7 @@ const get = k => { try { return localStorage.getItem(k) === '1'; } catch (e) { r
 const put = (k, on) => { try { localStorage.setItem(k, on ? '1' : '0'); } catch (e) { /* private mode */ } };
 const fc = f => ({ type: 'FeatureCollection', features: f });
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let dvDoc = null;           // the Duvernay model's maps (data/models/dv_props.json), once loaded
 const FL = () => [1, 2, 3].map(l => (SL && SL.ink ? SL.ink('fluor', l) : ['#8fae4f', '#c9ef4f', '#f5ff8c'][l - 1]));
 
 // ---------- the legend rows ----------
@@ -40,11 +49,23 @@ const flRow = row('fluor-on', '<span class="d fl-sw" style="box-shadow:none"></s
   'Light up the wells whose sample descriptions saw fluorescence or a cut, along the runs where they did (F)');
 const shRow = row('shelf-on', '<span class="l thin sh-sw" style="border-top-width:3px"></span>', 'Duvernay shelf (AGS)',
   'The Duvernay’s shale basins and the Leduc reefs and platforms they end against: the shelf edge (Alberta Geological Survey models)');
-const flBox = flRow.querySelector('input'), shBox = shRow.querySelector('input');
+const dvRow = row('dv-on', '<span class="l thin dv-sw" style="border-top-width:6px;opacity:1"></span>', 'Duvernay model (AGS)',
+  'The Alberta Geological Survey’s Duvernay property model as a map: TOC, porosity, carbonate, pressure, temperature or condensate-gas ratio');
+const dvSel = document.createElement('select');
+dvSel.setAttribute('aria-label', 'Duvernay model property shown on the map');
+dvSel.style.cssText = 'font:11.5px/1.2 inherit;margin-left:auto;max-width:120px;background:var(--btn);color:var(--ink);border:1px solid var(--btn-line);border-radius:6px;padding:1px 3px';
+dvRow.append(dvSel);
+const dvKey = document.createElement('div');
+dvKey.className = 'dv-key'; dvKey.hidden = true;
+dvKey.style.cssText = 'padding-left:22px;margin:2px 0 6px;max-width:230px;font-size:10.5px;line-height:1.35;color:var(--mut)';
+dvRow.after(dvKey);
+const flBox = flRow.querySelector('input'), shBox = shRow.querySelector('input'), dvBox = dvRow.querySelector('input');
 const swatches = () => {
   const c = FL(), s = flRow.querySelector('.fl-sw');
   if (s) s.style.background = `linear-gradient(90deg,${c[0]},${c[1]},${c[2]})`;
   const h = shRow.querySelector('.sh-sw'); if (h) h.style.borderColor = dark() ? '#6fb0ea' : '#1f6fb5';
+  const v = dvRow.querySelector('.dv-sw'), r = dvDoc && dvDoc.ramp && dvDoc.ramp[dark() ? 'dark' : 'light'];
+  if (v) v.style.borderImage = r ? `linear-gradient(90deg,${r.join(',')}) 1` : '';
 };
 swatches();
 
@@ -194,6 +215,40 @@ function setShelf(on) {
   ['shelf-leduc', 'shelf-reef', 'shelf-cook', 'shelf-carb', 'shelf-basin', 'shelf-edge'].forEach(id => { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); });
 }
 
+// ---------- the Duvernay property model ----------
+const K_DV = 'stratum.mapDvProp', DV_URL = 'data/models/dv_props.json';
+const dvReady = fetch(DV_URL).then(r => (r.ok ? r.json() : null)).then(d => { dvDoc = d && Array.isArray(d.maps) && d.maps.length && Array.isArray(d.bounds) ? d : null; return dvDoc; }).catch(() => null);
+const dvGet = () => { try { return localStorage.getItem(K_DV) || ''; } catch (e) { return ''; } };
+const dvPut = k => { try { localStorage.setItem(K_DV, k || ''); } catch (e) { /* private mode */ } };
+const dvMap = k => dvDoc && dvDoc.maps.find(m => m.k === k);
+const dvUrl = k => 'data/models/dv_props/' + encodeURIComponent(k) + '-' + (dark() ? 'dark' : 'light') + '.png';
+function dvLayer(k) {
+  if (map.getSource('dv-prop')) { map.getSource('dv-prop').updateImage({ url: dvUrl(k), coordinates: dvDoc.bounds }); return; }
+  map.addSource('dv-prop', { type: 'image', url: dvUrl(k), coordinates: dvDoc.bounds });
+  // an image source takes no attribution: an empty source shown with it carries the credit
+  map.addSource('dv-credit', { type: 'geojson', data: fc([]),
+    attribution: 'Duvernay property model: Alberta Energy Regulator / Alberta Geological Survey (OGL – Alberta)' });
+  map.addLayer({ id: 'dv-credit', type: 'line', source: 'dv-credit', layout: { visibility: 'none' } });
+  // under the survey grid, the shelf and the wells: the first of those the map has
+  const ids = (map.getStyle().layers || []).map(l => l.id);
+  const before = ids.find(id => /^grid-/.test(id) || /^shelf-/.test(id) || ['areas-fill', 'quakes', 'laterals-halo', 'laterals'].includes(id));
+  map.addLayer({ id: 'dv-prop', type: 'raster', source: 'dv-prop', layout: { visibility: 'none' },
+    paint: { 'raster-opacity': .72, 'raster-fade-duration': 0 } }, before);
+}
+function dvKeyHtml(m) {
+  const r = dvDoc.ramp[dark() ? 'dark' : 'light'];
+  return `<div style="height:8px;border-radius:3px;background:linear-gradient(90deg,${r.join(',')})"></div>`
+    + `<div style="display:flex;justify-content:space-between;margin-top:2px"><span>≤${esc(m.lo)}</span><span>median ${esc(m.p50)}</span><span>≥${esc(m.hi)} ${esc(m.u)}</span></div>`
+    + `<div style="margin-top:3px">${esc(m.t)}, ${esc(m.what)}: the AGS Duvernay property model (MOD 2019-02), 500 m cells. A model, not measurements; Open Government Licence – Alberta.</div>`;
+}
+function setDv(k) {
+  const m = dvMap(k);
+  dvBox.checked = !!m; dvPut(m ? k : '');
+  if (m) { dvSel.value = k; dvLayer(k); dvKey.innerHTML = dvKeyHtml(m); }
+  dvKey.hidden = !m;
+  for (const id of ['dv-prop', 'dv-credit']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', m ? 'visible' : 'none');
+}
+
 // ---------- wiring ----------
 afterLayers(() => {
   if (anyFluor()) {
@@ -206,13 +261,22 @@ afterLayers(() => {
     shRow.hidden = false;
     if (get(K_SH)) setShelf(true);
   });
+  dvReady.then(d => {
+    if (!d) return;
+    dvSel.replaceChildren(...d.maps.map(m => new Option(m.t, m.k)));
+    dvRow.hidden = false;
+    swatches();
+    if (dvMap(dvGet())) setDv(dvGet());
+  });
 });
 flBox.addEventListener('change', () => setFluor(flBox.checked));
 shBox.addEventListener('change', () => setShelf(shBox.checked));
+dvBox.addEventListener('change', () => setDv(dvBox.checked ? dvSel.value || (dvDoc && dvDoc.maps[0].k) : ''));
+dvSel.addEventListener('change', () => setDv(dvSel.value));
 // the wells shown change: so do their runs
 if (charted) charted.addEventListener('change', () => setTimeout(() => { if (flBox.checked) fluorUpdate(); }, 0));
 addEventListener('stratum:dropped', () => setTimeout(() => { if (flBox.checked) fluorUpdate(); }, 0));
-addEventListener('stratum:theme', () => { swatches(); fluorPaint(); shelfPaint(); if (flBox.checked) fade(true); });
+addEventListener('stratum:theme', () => { swatches(); fluorPaint(); shelfPaint(); if (flBox.checked) fade(true); if (dvBox.checked) setDv(dvSel.value); });
 addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey || (e.key !== 'f' && e.key !== 'F') || flRow.hidden) return;
   if (/input|select|textarea/i.test((e.target && e.target.tagName) || '') || (e.target && e.target.isContentEditable)) return;
@@ -220,5 +284,5 @@ addEventListener('keydown', e => {
   if (ug && ug.classList.contains('active')) return;          // the 3D view has its own
   setFluor(!flBox.checked); e.preventDefault();
 });
-window.stratumGeology = { setFluor, setShelf, fluorData };
+window.stratumGeology = { setFluor, setShelf, setDv, fluorData };
 })();

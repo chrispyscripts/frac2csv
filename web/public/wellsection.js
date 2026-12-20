@@ -85,6 +85,9 @@ async function load(wa) {
   // (Saskatchewan, Alberta) or dropped pad has none to ask for
   const metrics = FVM && padId && !(SL && SL.isLocalPad(padId));
   if (!metrics) W.mrows = [];                 // no numbers to wait for
+  // ... but its stages can carry their own: Saskatchewan's frac data, an
+  // Alberta completion report's stage tables (web/scripts/stage_tables.py)
+  if (!metrics && FVM && row && row.stages) attachMetrics(localRows(row.stages));
   attachGamma();
   syncUrl(); header(); render(); announce();
   // an open StripView follows this section to its well
@@ -95,6 +98,17 @@ async function load(wa) {
     if (my !== seq || !W) return;
     attachMetrics(rows || []); cardFor = null; header(); render();
   }).catch(() => {});
+}
+
+// A local-set well's stage rows, from its stages' own numbers, as filed rows
+// are (the section colours and the stage card read them the same way)
+const LOCAL_KEYS = ['avg_pressure_mpa', 'max_pressure_mpa', 'isip_mpa', 'frac_gradient_kpa_m', 'avg_rate_m3_min', 'proppant_t', 'fluid_m3'];
+function localRows(stages) {
+  return stages.filter(s => LOCAL_KEYS.some(k => s[k] != null)).map(s => ({
+    label: String(s.label != null ? s.label : s.n), top: s.top_m, src: 'filed', flags: 0,
+    from: s.summary_from ? 'From the completion report’s stage tables' : s.source ? `From the ${s.source}` : '',
+    fAvgP: s.avg_pressure_mpa, fMaxP: s.max_pressure_mpa, fIsip: s.isip_mpa, fg: s.frac_gradient_kpa_m,
+    fRate: s.avg_rate_m3_min, fProp: s.proppant_t, fFluid: s.fluid_m3 }));
 }
 
 // Each stage's row of numbers (metrics.js). A row is the stage's when it has the
@@ -149,9 +163,9 @@ function assemble(d, row) {
     const a = +s.top_m, b = s.base_m != null && isFinite(s.base_m) ? +s.base_m : a, c = curves.get(label);
     stages.push({ label, top: Math.min(a, b), base: Math.max(a, b), mid: (a + b) / 2, curves: !!c,
                   series: c ? c.series : null, step: c ? c.step_s || 1 : null,
-                  date: s.date || (c && c.date) || '', start: String((c && c.start) || s.start || '').slice(0, 5),
+                  date: s.date || (c && c.date) || '', start: /^\d{1,2}:\d{2}/.test(String((c && c.start) || s.start || '')) ? String((c && c.start) || s.start).slice(0, 5) : '',
                   proppant: s.proppant_t, fluid: s.fluid_m3, rate: s.avg_rate_m3_min, pmax: s.max_pressure_mpa,
-                  minutes: c ? c.minutes : null });
+                  clusters: s.clusters, shots: s.shots, minutes: c ? c.minutes : null });
   };
   filed.forEach(add);
   // a chart stood at a stage already drawn is that stage's, not a stage of its own
@@ -170,9 +184,13 @@ function assemble(d, row) {
     const a = traj[i - 1], b = traj[i], dm = b.md - a.md;
     if (dm > 0 && (b.tvd - a.tvd) / dm < Math.cos(80 * Math.PI / 180)) { heel = a.md; break; }
   }
-  const logs = row && row.logs ? row.logs : null;
-  return { well: w, pad: d.pad || {}, traj, az, stages, heel, td: Math.max(end ? end.md : 0, w.td_m || 0), gamma: null, nCurves: stages.filter(s => s.curves).length, units: d.units || {},
-           logs, fluor: row && row.fluor ? row.fluor : null, lw: { logs, fluor: row && row.fluor ? row.fluor : null } };
+  const logs = row && row.logs ? row.logs : null, model = row && row.model ? row.model : null;
+  // the perforations the Photon export holds: its clusters, else its perforated intervals
+  const pk = Array.isArray(d.clusters) && d.clusters.length ? 'clusters' : 'intervals';
+  const perfs = (pk === 'clusters' ? d.clusters : Array.isArray(d.perfs) ? d.perfs : [])
+    .filter(c => isFinite(c.top)).map(c => ({ md: (c.top + (isFinite(c.base) ? c.base : c.top)) / 2 }));
+  return { well: w, pad: d.pad || {}, traj, az, stages, heel, perfs, perfKind: pk, td: Math.max(end ? end.md : 0, w.td_m || 0), gamma: null, nCurves: stages.filter(s => s.curves).length, units: d.units || {},
+           logs, model, fluor: row && row.fluor ? row.fluor : null, lw: { logs, model, fluor: row && row.fluor ? row.fluor : null } };
 }
 
 function attachGamma() {
@@ -183,7 +201,7 @@ function attachGamma() {
         lo: (GAMMA.scale && GAMMA.scale.lo) || 70, hi: (GAMMA.scale && GAMMA.scale.hi) || 180, p50: GAMMA.scale ? GAMMA.scale.p50 : null }
     : null;
   // the well as logs.js reads it: its WellSight log, or its BC gamma
-  W.lw = { logs: W.logs, fluor: W.fluor, gv: W.gamma ? W.gamma.v : null, gmd0: W.gamma ? W.gamma.md0 : null, gbin: W.gamma ? W.gamma.bin : null, gest: W.gamma ? W.gamma.estimated : false };
+  W.lw = { logs: W.logs, model: W.model, fluor: W.fluor, gv: W.gamma ? W.gamma.v : null, gmd0: W.gamma ? W.gamma.md0 : null, gbin: W.gamma ? W.gamma.bin : null, gest: W.gamma ? W.gamma.estimated : false };
 }
 // the log type shown: the one chosen, if this well has it, else the first it has
 const logType = () => (SL && W ? SL.pick([W.lw]) : 'gamma');
@@ -359,7 +377,7 @@ function cardMetrics(s) {
       : r.fProp != null ? `${f(r.fProp, 'prop')} filed` : null);
   }
   const fl = FVM.flags(r).map(k => { const i = FVM.FLAG_INFO[k]; return `<li class="${i.level}"><i aria-hidden="true">${i.level === 'info' ? '•' : '▲'}</i><span>${esc(i.t)}</span></li>`; });
-  const src = filed ? 'As filed with the BCER; the Lab has no curves for it' : r.src && r.src !== '1 s' ? `From the curves as thinned (a point every ${esc(r.src)})` : '';
+  const src = filed ? (r.from ? esc(r.from) : 'As filed with the BCER; the Lab has no curves for it') : r.src && r.src !== '1 s' ? `From the curves as thinned (a point every ${esc(r.src)})` : '';
   if (!out.length && !fl.length) return src ? `<div class="src">${src}</div>` : '';
   return (src ? `<div class="src">${src}</div>` : '') + (out.length ? `<dl>${out.join('')}</dl>` : '') + (fl.length ? `<ul>${fl.join('')}</ul>` : '');
 }
@@ -480,13 +498,12 @@ function render() {
     LR.v.forEach((v, i) => {
       if (v == null) return;
       const m0 = LR.md0 + i * LR.bin;
-      if (!W.logs && m0 + LR.bin < heel - 200) return;
+      if (!W.logs && !LR.model && m0 + LR.bin < heel - 200) return;
       const a = at(m0), b = at(m0 + LR.bin), c = logInk(LK, v, LS);
       if (c) segs.push(`<line x1="${X(a.vs).toFixed(1)}" y1="${Y(a.tvd).toFixed(1)}" x2="${X(b.vs).toFixed(1)}" y2="${Y(b.tvd).toFixed(1)}" stroke="${c}"/>`);
     });
     out.push(`<g stroke-width="5"${LR.est ? ' stroke-dasharray="7 4"' : ''}>${segs.join('')}</g>`);
   }
-
   // the log beside the hole where it runs steep: the strip under the section has
   // no room for that stretch, so its readings stand out sideways from the hole,
   // a bar's length and colour both the reading (on the side with more room)
@@ -498,7 +515,7 @@ function render() {
     LR.v.forEach((v, i) => {
       if (v == null) return;
       const m0 = LR.md0 + i * LR.bin;
-      if (!W.logs && m0 + LR.bin < heel - 200) return;
+      if (!W.logs && !LR.model && m0 + LR.bin < heel - 200) return;
       const a = at(m0), b = at(m0 + LR.bin);
       if (Math.abs(b.vs - a.vs) >= LR.bin * 0.5) return;        // the strip under the section has this stretch
       const c = logInk(LK, v, LS);
@@ -512,6 +529,19 @@ function render() {
     besideN = bars.length;
     if (bars.length) out.push(`<g class="ws-beside"${LR.est ? ' opacity=".75"' : ''}><g${isCurve ? ' opacity=".5"' : ''}>${bars.join('')}</g>`
       + (isCurve ? `<g fill="none" stroke="${K.neutral}" stroke-width="1.1" stroke-linejoin="round">${curveLine(runs)}</g>` : '') + '</g>');
+  }
+
+  // the perforations: small holes in the path (one where several fall closer than a dot apart)
+  if (W.perfs && W.perfs.length) {
+    const dots = [];
+    let lx = -1e9, ly = -1e9;
+    for (const p of W.perfs) {
+      const q = at(p.md), x = X(q.vs), y = Y(q.tvd);
+      if (x < x0 - 2 || x > x1 + 2 || Math.hypot(x - lx, y - ly) < 2.6) continue;
+      dots.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.4"/>`);
+      lx = x; ly = y;
+    }
+    out.push(`<g fill="${K.hole}" stroke="${K.neutral}" stroke-width=".5" stroke-opacity=".6">${dots.join('')}</g>`);
   }
 
   // stage ticks across the path, at their measured depths
@@ -664,13 +694,14 @@ function render() {
   $('ws-svg').innerHTML = out.join('');
   $('ws-svg').setAttribute('viewBox', `0 0 ${Wd} ${Ht}`);
 
-  G = { x0, x1, y0, y1, ty0, ty1, track, X, Y, samples, heel, elev, strip, sy0, sy1, rib, ry0, ry1, logs: !!W.logs };
+  G = { x0, x1, y0, y1, ty0, ty1, track, X, Y, samples, heel, elev, strip, sy0, sy1, rib, ry0, ry1, logs: !!(W.logs || W.model) };
   if (!pointerIn) hover = extHover();
   $('ws-foot').textContent = `Vertical section along ${fmt(azDeg)}° (${compass(azDeg)}), from the pad's surface location`
     + ` · ${lateralMode ? 'lateral' : 'whole well'}, ${stretch}`
     + ` · ${W.stages.length ? 'teal ticks have treatment curves, slate are filed only · ' : ''}`
     + (scale ? `above: each stage's pressure (0–${fmt(scale.press)} ${String((W.units || {}).press || '').replace(/m3/g, 'm³')}) and rate (0–${fmt(scale.rate)} ${String((W.units || {}).rate || '').replace(/m3/g, 'm³')}), one scale for all · ` : '')
     + (rib ? `stages coloured by ${FVM.BY[metric].t.toLowerCase()}${FVM.BY[metric].filed ? ' (as filed where the curves give none)' : FVM.BY[metric].prefer ? ' (as filed where there is one, else from the curves)' : ''}, grey where there is no number · ▲ a flagged stage · ` : '')
+    + (W.perfs && W.perfs.length ? `the small holes in the path are its perforation ${W.perfKind} (Photon export) · ` : '')
     + 'hover for depths · click a stage for its charts';
   const cb = $('ws-curves');
   if (cb) { cb.disabled = !hasCurves; cb.setAttribute('aria-pressed', String(curvesOn && hasCurves)); cb.title = hasCurves ? 'Each stage\'s pressure and rate, above the well' : 'The Lab has not read this well\'s treatment curves yet'; }
@@ -725,11 +756,12 @@ function drawHover() {
     const gr = gammaAt(hover.md);
     const lines = [`<b>MD ${fmt(hover.md)} m</b> · TVD ${fmt(hover.tvd)} m`,
       `<span class="m">${fmt(hover.vs)} m along the section${G.elev != null ? ` · ${fmt(G.elev - hover.tvd)} m ASL` : ''}</span>`];
-    if (W.logs && SL) {
-      // everything the log says at this depth, the type shown first
+    if ((W.logs || W.model) && SL) {
+      // everything the log (and the Duvernay model) says at this depth, the type shown first
       const k0 = logType(), seen = SL.available([W.lw]), order = [seen.find(t => t.k === k0)].concat(seen.filter(t => t.k !== k0)).filter(Boolean);
       const said = order.map(t => ({ t, v: SL.at(SL.track(W.lw, t.k), hover.md) })).filter(x => x.v != null);
-      said.slice(0, 7).forEach((x, i) => lines.push(i === 0 ? `<b>${esc(SL.words(x.t.k, x.v))}</b>` : esc(SL.words(x.t.k, x.v))));
+      const shown = said.slice(0, 7).concat(said.slice(7).filter(x => x.t.model));
+      shown.forEach((x, i) => lines.push(i === 0 ? `<b>${esc(SL.words(x.t.k, x.v))}</b>` : esc(SL.words(x.t.k, x.v))));
       if (!said.length) lines.push('<span class="m">nothing logged at this depth</span>');
     } else if (gr != null) lines.push(`Gamma ${fmt(gr)} API${W.gamma.estimated ? ' <span class="m">(estimated)</span>' : ''}`);
     const ci = COMMENTS.length ? commentAt(hover.md) : -1;
@@ -742,7 +774,8 @@ function drawHover() {
     if (s) {
       lines.push(`<b>Stage ${esc(s.label)}</b> · ${fmt(s.top, 1)}${s.base !== s.top ? '–' + fmt(s.base, 1) : ''} m MD`);
       const bits = [s.date && `${s.date}${s.start ? ' ' + s.start : ''}`, s.proppant != null && `${fmt(s.proppant, 1)} t`,
-        s.fluid != null && `${fmt(s.fluid)} m³`, s.rate != null && `${fmt(s.rate, 1)} m³/min`, s.pmax != null && `max ${fmt(s.pmax, 1)} MPa`].filter(Boolean);
+        s.fluid != null && `${fmt(s.fluid)} m³`, s.rate != null && `${fmt(s.rate, 1)} m³/min`, s.pmax != null && `max ${fmt(s.pmax, 1)} MPa`,
+        clusterText(s)].filter(Boolean);
       if (bits.length) lines.push(`<span class="m">${bits.join(' · ')}</span>`);
       lines.push(s.curves ? 'Click to open its chart in a window' : `<span class="m">${LOCAL_W() ? 'No treatment curves for this stage' : 'Filed with the BCER; no curves yet'}</span>`);
     }
@@ -789,13 +822,19 @@ function niceCeil(v) {
 function hiddenCurves() { try { return new Set(JSON.parse(localStorage.getItem('stratum.hiddenCurves') || '[]')); } catch (e) { return new Set(); } }
 
 let cardFor = null;
+// a stage's perforation clusters, as the Photon export gives them: "4 clusters, 68 shots"
+function clusterText(s) {
+  if (!s.clusters) return '';
+  return `${s.clusters} cluster${s.clusters === 1 ? '' : 's'}${s.shots ? `, ${fmt(s.shots)} shots` : ''}`;
+}
+
 // anchored on the stage's tick on the well, or on a point given (its curves along the top)
 function showCard(s, readout, anchor) {
   const card = $('ws-card'), r = $('ws-svg').getBoundingClientRect();
   const ax = r.left + (anchor ? anchor.x : s.px), ay = r.top + (anchor ? anchor.y : s.py);
   if (cardFor !== s) {
     cardFor = s;
-    const bits = [s.date && `${s.date}${s.start ? ' ' + s.start : ''}`, s.series && s.step && `${fmt(curveMinutes(s))} min`].filter(Boolean);
+    const bits = [s.date && `${s.date}${s.start ? ' ' + s.start : ''}`, s.series && s.step && `${fmt(curveMinutes(s))} min`, clusterText(s)].filter(Boolean);
     card.querySelector('.ws-card-h').innerHTML = `<b>Stage ${esc(s.label)}</b><span>${fmt(s.top, 1)}${s.base !== s.top ? '–' + fmt(s.base, 1) : ''} m MD</span>`;
     card.querySelector('.ws-card-d').textContent = bits.join(' · ');
     const pumped = [s.proppant != null && `${fmt(s.proppant, 1)} t`, s.fluid != null && `${fmt(s.fluid)} m³`,
@@ -931,7 +970,7 @@ svg.addEventListener('click', () => {
   else dwPick(null);
 });
 svg.addEventListener('keydown', e => {
-  if (W && SL && W.logs && SL.stepKey(e, SL.available([W.lw]), () => { if (colorBy !== 'gamma') { colorBy = 'gamma'; savePrefs(); } })) { e.preventDefault(); return; }
+  if (W && SL && (W.logs || W.model) && SL.stepKey(e, SL.available([W.lw]), () => { if (colorBy !== 'gamma') { colorBy = 'gamma'; savePrefs(); } })) { e.preventDefault(); return; }
   if (!W || !W.stages.length) return;
   const i = W.stages.findIndex(s => s.label === HI);
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
@@ -956,7 +995,16 @@ function logSource(src) {
   if ([...kinds].every(k => k === 'descriptions')) return 'rock type from its sample descriptions';
   if ([...kinds].every(k => k === 'printout' || k === 'descriptions')) return 'mud log read off its printout' + (kinds.has('descriptions') ? ', rock type from its descriptions' : '');
   if ([...kinds].every(k => k === 'las')) return 'LAS logs';
+  if (kinds.has('las') && kinds.has('printout')) return 'LAS logs, and its mud-log printout beside them';
   return 'WellSight mud log';
+}
+// where the AGS Duvernay model puts the well: the zone it spends the most
+// metres in, and the cells' mean TOC, porosity and carbonate along it
+function modelNote(m) {
+  const z = SL && SL.zoneName && m.zone != null ? SL.zoneName(m.zone) : null;
+  const bits = [z, m.toc != null && `TOC ${fmt(m.toc, 1)} wt %`, m.phi != null && `porosity ${fmt(m.phi, 1)} %`,
+    m.carb != null && `carbonate ${fmt(m.carb)} %`].filter(Boolean);
+  return bits.length ? 'AGS Duvernay model: ' + bits.join(', ') : null;
 }
 function header() {
   const w = W.well;
@@ -966,13 +1014,16 @@ function header() {
   $('ws-sub').textContent = [SL ? SL.wellId(w) : `WA ${WA}`, w.uwi, w.surface_loc && W.logs ? 'surface ' + w.surface_loc : null, w.operator, w.formation, W.td ? `TD ${fmt(W.td)} m MD` : null,
     w.tvd_m ? `${fmt(w.tvd_m)} m TVD` : null, w.lateral_m ? `lateral ${fmt(w.lateral_m)} m` : null,
     n ? `${n} stages${W.nCurves ? `, ${W.nCurves} with curves` : ''}` : W.logs ? logSource(W.logs.src || []) : null,
+    w.dv_model ? modelNote(w.dv_model) : null,
     w.path_estimated ? (/estimated from the export/.test(w.path_from || '') ? 'path estimated from its surface and bottom hole (no survey)' : 'path estimated from the depths its log states (no survey)') : null].filter(Boolean).join(' · ');
   $('ws-sub').title = $('ws-sub').textContent;
   renderComments();
   const gb = document.querySelector('[data-color=gamma]');
-  gb.disabled = !W.gamma && !W.logs;
-  gb.textContent = SL && W.logs ? SL.def(logType()).short : 'Gamma';
-  gb.title = W.logs ? ((W.logs.src || []).every(x => x.log === 'las') ? 'Colour the hole by its LAS logs: gamma or a curve ([ and ] step through them)' : 'Colour the hole by its WellSight log: rock type, porosity, oil shows, gamma or a curve ([ and ] step through them)')
+  gb.disabled = !W.gamma && !W.logs && !W.model;
+  gb.textContent = SL && (W.logs || W.model) ? SL.def(logType()).short : 'Gamma';
+  gb.title = !W.logs && W.model ? 'Colour the hole by the AGS Duvernay model where it passes through: zone, TOC, porosity or carbonate ([ and ] step through them)'
+    : W.logs ? ((W.logs.src || []).every(x => x.log === 'las') ? 'Colour the hole by its LAS logs: gamma or a curve ([ and ] step through them)'
+      : (W.logs.src || []).some(x => x.log === 'las') ? 'Colour the hole by its LAS logs or its mud log: gamma, rock type, porosity, oil shows or a curve ([ and ] step through them)' : 'Colour the hole by its WellSight log: rock type, porosity, oil shows, gamma or a curve ([ and ] step through them)')
     : W.gamma ? (W.gamma.estimated ? 'Gamma estimated from offset logs' : 'Gamma from this well’s LAS log') : 'No gamma log on file for this well';
   // a WellSight well has no frac charts or stage report
   $('ws-charts').hidden = !!W.logs && !W.stages.length; $('ws-report').hidden = !!W.logs && !W.stages.length;
@@ -1024,13 +1075,13 @@ function setPressed() {
   document.querySelectorAll('[data-color]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.color === colorBy)));
   const pal = $('ws-palette');
   const ramp = !SL || !W || SL.def(logType()).kind === 'ramp';
-  if (pal) { pal.hidden = !(colorBy === 'gamma' && W && (W.gamma || W.logs) && ramp); pal.value = window.StratumGamma.current(); }
+  if (pal) { pal.hidden = !(colorBy === 'gamma' && W && (W.gamma || W.logs || W.model) && ramp); pal.value = window.StratumGamma.current(); }
   // the kind of log data, where the well has more than gamma
   const lt = $('ws-logtype');
   if (lt && SL) {
     const types = W ? SL.available([W.lw]) : [];
     lt.replaceChildren();
-    lt.hidden = !(W && W.logs && types.length);
+    lt.hidden = !(W && (W.logs || W.model) && types.length);
     if (!lt.hidden) lt.append(SL.menu({ types, value: logType(), label: 'Log data along the hole and under it', onPick: () => { if (colorBy !== 'gamma') { colorBy = 'gamma'; savePrefs(); } hover = null; setPressed(); render(); } }));
   }
 }

@@ -10,6 +10,11 @@
 //                (scripts/build_fluor.py: a pad file's well `fluor`)
 //   curves       every other curve-track curve the logs hold (ROP, total gas,
 //                C1, ...), by kind, each on its own scale
+//   AGS model    the Alberta Geological Survey's Duvernay property model where
+//                an Alberta well passes through it: the zone (facies) and the
+//                modelled TOC, porosity and carbonate of each cell (m: kinds,
+//                a pad file's well `model`: scripts/build_dv_model.py). A
+//                model's estimate, not a measurement, and named as one.
 //
 // The WellSight logs are Saskatchewan wells and not public data: they are
 // built by scripts/build_sk.py into a folder outside the repo, which the local
@@ -31,6 +36,21 @@ const BASE = [
   { k: 'show', t: 'Oil show', short: 'Oil show', kind: 'show' },
   { k: 'fluor', t: 'Fluorescence', short: 'Fluor.', kind: 'fluor' },
 ];
+// the Duvernay model's kinds: the zone first, then the cells' properties
+const MODEL = [
+  { k: 'm:zone', t: 'Duvernay zone (AGS model)', short: 'Model zone', kind: 'zone', model: true },
+  { k: 'm:toc', t: 'TOC (AGS model)', short: 'Model TOC', u: 'wt %', kind: 'ramp', model: true },
+  { k: 'm:phi', t: 'Porosity (AGS model)', short: 'Model porosity', u: '%', kind: 'ramp', model: true },
+  { k: 'm:carb', t: 'Carbonate (AGS model)', short: 'Model carbonate', u: '%', kind: 'ramp', model: true },
+];
+const isModel = k => /^m:/.test(String(k));
+// the model's facies: its shales in earth tones (the organic-rich lower one
+// darkest), its carbonates in the blues the rock types use
+const ZONE_ORDER = [10, 9, 8, 3, 4];
+const ZONE = { light: { 10: '#9c8463', 9: '#5d9fd6', 8: '#4f3624', 3: '#7a6448', 4: '#2f6aa3' },
+               dark: { 10: '#b39a76', 9: '#6fb0ea', 8: '#8a6446', 3: '#9c8466', 4: '#4f8fd0' } };
+const ZONE_NAMES = { 10: 'upper Duvernay shale', 9: 'middle Duvernay carbonate', 8: 'lower Duvernay shale', 3: 'East Shale Basin shale', 4: 'Leduc reef' };
+const zoneName = v => (SK && SK.zones && SK.zones[Math.round(v)]) || ZONE_NAMES[Math.round(v)] || 'zone ' + v;
 const dark = () => { const d = document.documentElement; return !!(d && d.dataset && d.dataset.theme === 'dark'); };
 const SG = () => window.StratumGamma || null;
 const fmt = (v, d = 0) => v == null || !isFinite(v) ? '–' : Number(v).toLocaleString(undefined, { maximumFractionDigits: d });
@@ -55,7 +75,7 @@ const wellId = w => (w && w.licence ? 'Licence ' + w.licence + (w.prov === 'AB' 
 // ---------- the types ----------
 // a curve type's name, unit and scale come from the set's index
 function def(k) {
-  const b = BASE.find(x => x.k === k);
+  const b = BASE.find(x => x.k === k) || MODEL.find(x => x.k === k);
   if (b) return b;
   const t = SK && SK.types && SK.types[k];
   if (!t) return { k, t: k.replace(/^[cx]:/, '').replace(/_/g, ' '), short: k.replace(/^[cx]:/, ''), u: '', kind: 'ramp' };
@@ -80,6 +100,10 @@ addEventListener('storage', e => { if (e.key === KEY) window.dispatchEvent(new C
 function track(w, k) {
   if (!w) return null;
   if (k === 'fluor') return fluorTrack(w);
+  if (isModel(k)) {
+    const M = w.model;
+    return M && M.types && Array.isArray(M.types[k]) && M.types[k].some(v => v != null) ? { md0: M.md0, bin: M.bin, v: M.types[k], model: true } : null;
+  }
   const L = w.logs;
   if (L && L.types && Array.isArray(L.types[k]) && L.types[k].some(v => v != null)) return { md0: L.md0, bin: L.bin, v: L.types[k] };
   if (k === 'gamma' && Array.isArray(w.gv)) return { md0: w.gmd0, bin: w.gbin, v: w.gv, est: !!w.gest, from: w.gfrom };
@@ -116,10 +140,12 @@ function available(wells) {
     if (w.logs && w.logs.types) for (const [k, a] of Object.entries(w.logs.types)) if (a.some(v => v != null)) n.set(k, (n.get(k) || 0) + 1);
     if (Array.isArray(w.gv)) n.set('gamma', (n.get('gamma') || 0) + 1);
     if (fluorTrack(w)) n.set('fluor', (n.get('fluor') || 0) + 1);
+    if (w.model && w.model.types) for (const [k, a] of Object.entries(w.model.types)) if (MODEL.some(m => m.k === k) && a.some(v => v != null)) n.set(k, (n.get(k) || 0) + 1);
   }
   const base = BASE.filter(b => n.has(b.k)).map(b => b.k);
-  const curves = [...n.keys()].filter(k => !BASE.some(b => b.k === k)).sort((a, b) => n.get(b) - n.get(a) || def(a).t.localeCompare(def(b).t));
-  return base.concat(curves).map(k => ({ ...def(k), wells: n.get(k) }));
+  const curves = [...n.keys()].filter(k => !BASE.some(b => b.k === k) && !isModel(k)).sort((a, b) => n.get(b) - n.get(a) || def(a).t.localeCompare(def(b).t));
+  const model = MODEL.filter(m => n.has(m.k)).map(m => m.k);
+  return base.concat(curves, model).map(k => ({ ...def(k), wells: n.get(k) }));
 }
 // the type to show for these wells: the one chosen, else the first they have
 function pick(wells) {
@@ -169,6 +195,7 @@ function ink(k, v, s) {
   if (k === 'por') return ramp(POR[dark() ? 'dark' : 'light'], Math.min(1, v / 24));
   if (k === 'show') return SHOW[dark() ? 'dark' : 'light'][Math.max(0, Math.min(4, Math.round(v)))];
   if (k === 'fluor') return FLUOR[dark() ? 'dark' : 'light'][Math.max(0, Math.min(3, Math.round(v)))];
+  if (k === 'm:zone') return ZONE[dark() ? 'dark' : 'light'][Math.round(v)] || '#8f969e';
   const g = SG();
   if (!g || !s) return null;
   return g.ink(v, s);
@@ -177,7 +204,7 @@ function ink(k, v, s) {
 // reading on its scale; a rock fills its bar
 function height(k, v, s) {
   if (v == null) return 0;
-  if (k === 'rock') return 1;
+  if (k === 'rock' || k === 'm:zone') return 1;
   if (k === 'show') return (Math.round(v) + 1) / 5;
   if (k === 'fluor') return (Math.round(v) + 1) / 4;
   if (k === 'por') return Math.max(.08, Math.min(1, v / 24));
@@ -186,9 +213,10 @@ function height(k, v, s) {
 }
 // a reading in words
 function words(k, v) {
-  if (v == null) return k === 'rock' ? 'no rock described' : k === 'show' ? 'no show' : k === 'fluor' ? 'no sample described' : 'no reading';
+  if (v == null) return k === 'm:zone' ? 'outside the Duvernay model' : k === 'rock' ? 'no rock described' : k === 'show' ? 'no show' : k === 'fluor' ? 'no sample described' : 'no reading';
   if (k === 'fluor') return ['No fluorescence stated', 'Weak fluorescence or a cut', 'Fluorescence', 'Bright fluorescence'][Math.max(0, Math.min(3, Math.round(v)))];
   if (k === 'rock') return rockName(v);
+  if (k === 'm:zone') return zoneName(v) + ' (AGS model)';
   if (k === 'por') return fmt(v, 1) + ' % porosity';
   if (k === 'show') return (SHOW_NAMES[Math.round(v)] || '?') + ' show';
   const d = def(k), dg = Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2;
@@ -208,14 +236,14 @@ function menu(opts) {
   prev.title = 'The previous kind of log data'; next.title = 'The next kind of log data';
   prev.setAttribute('aria-label', prev.title); next.setAttribute('aria-label', next.title);
   sel.setAttribute('aria-label', opts.label || 'Log data to colour the wells by');
-  const logs = types.filter(t => !t.curve), curves = types.filter(t => t.curve);
+  const logs = types.filter(t => !t.curve && !t.model), curves = types.filter(t => t.curve && !t.model), models = types.filter(t => t.model);
   const group = (label, list) => {
     if (!list.length) return;
     const g = document.createElement('optgroup'); g.label = label;
     list.forEach(t => g.append(new Option(t.t + (t.u && t.kind === 'ramp' ? ` (${t.u})` : ''), t.k)));
     sel.append(g);
   };
-  group('Log', logs); group('Log curves', curves);
+  group('Log', logs); group('Log curves', curves); group('Duvernay model (AGS)', models);
   if (!types.length) sel.append(new Option('No log data here', ''));
   sel.value = types.some(t => t.k === now) ? now : (types[0] ? types[0].k : '');
   sel.disabled = types.length < 2; prev.disabled = next.disabled = types.length < 2;
@@ -244,6 +272,7 @@ function keyHtml(k, s, rocks) {
     const list = (rocks || []).slice(0, 10);
     return `<div class="lg-sw">${list.map(i => `<span><b style="background:${rockInk(rockTerm(i))}"></b>${esc(rockName(i))}</span>`).join('') || '<span>No rocks described here</span>'}</div>`;
   }
+  if (k === 'm:zone') return `<div class="lg-sw">${ZONE_ORDER.map(z => `<span><b style="background:${ZONE[dark() ? 'dark' : 'light'][z]}"></b>${esc(zoneName(z))}</span>`).join('')}</div>`;
   if (k === 'fluor') return `<div class="lg-sw">${FLUOR_NAMES.map((n, i) => `<span><b style="background:${FLUOR[dark() ? 'dark' : 'light'][i]}"></b>${n}</span>`).join('')}</div>`;
   if (k === 'show') return `<div class="lg-sw">${SHOW_NAMES.map((n, i) => `<span><b style="background:${SHOW[dark() ? 'dark' : 'light'][i]}"></b>${n}</span>`).join('')}</div>`;
   if (k === 'por') {
@@ -270,6 +299,8 @@ function about(k) {
   if (k === 'por') return 'Porosity: the mud log’s Porosity cells, where the bar ends (0–24 %, a cell every 3 %).';
   if (k === 'show') return 'Oil show: the mud log’s Oil Show symbols, dead to strong, each reaching down to the next sample.';
   if (k === 'fluor') return 'Fluorescence: what the sample descriptions say of fluorescence and cut (and a printout’s Fluorescence and Cut symbols), over each sample’s interval: bright, fluorescence, weak or a cut alone, or none stated.';
+  if (k === 'm:zone') return 'Duvernay zone: the Alberta Geological Survey’s Duvernay property model (MOD 2019-02), the facies of the model cell the well passes through (500 m cells, thin layers between its horizons): upper shale, middle carbonate and lower shale in the West Shale Basin, shale in the East, and the Leduc reefs. A model, placed by the well’s KB elevation less its TVD; not a log.';
+  if (isModel(k)) return def(k).t.replace(/ \(AGS model\)$/, '') + ': the Alberta Geological Survey’s Duvernay property model (MOD 2019-02), the mean of its 100 simulations in the model cell the well passes through (500 m cells, thin layers), every ' + ((SK && SK.bin_m) || 2) + ' m of MD. A model’s estimate, not a measurement at the well; the scale spans the local set (P2–P98). Open Government Licence – Alberta.';
   return def(k).t + ': the well’s log curve, averaged every ' + ((SK && SK.bin_m) || 2) + ' m of MD; the scale spans every log in the local set (P2–P98).';
 }
 
@@ -289,6 +320,6 @@ if (!document.getElementById('lg-style')) {
 }
 
 window.StratumLogs = { BASE, KEY, skReady, sk: () => SK, isLocalPad, isLocalWell, isSkPad, isDropPad, isDropWell, padUrl, wellUrl, wellId,
-  def, current, set, track, at, has, available, pick, scale, ink, height, words, menu, stepKey, keyHtml, rocksIn, about,
+  def, current, set, track, at, has, available, pick, scale, ink, height, words, menu, stepKey, keyHtml, rocksIn, about, isModel, zoneName,
   rockName, rockInk, rockTerm, SHOW_NAMES, fluor, FLUOR_NAMES };
 })();
