@@ -20,6 +20,7 @@
       <span class="sv-scale" id="sv-scale"></span>
       <button type="button" id="sv-fit" title="Fit the strip's height to the window">Fit</button>
       <button type="button" id="sv-curves" aria-pressed="false" title="Show only the printout's curve track">Curve track</button>
+      <span class="sv-reads" id="sv-reads" hidden></span>
       <label class="sv-goto">MD <input type="number" id="sv-md" step="1" placeholder="go to" aria-label="Go to a measured depth, m"></label>
       <button type="button" id="sv-follow" aria-pressed="true" title="Keep with the well section: its well, and its cursor">Follow section</button>
       <a id="sv-pdf" class="sv-btn" target="_blank" rel="noopener" aria-disabled="true" title="The stitched strip as one PDF page (vector)">PDF ↗</a>
@@ -29,9 +30,12 @@
   </header>
   <div class="sv-msg" id="sv-msg" hidden></div>
   <main class="sv-body" id="sv-body">
+    <div class="sv-keys" id="sv-keys" aria-hidden="true"></div>
     <div class="sv-inner" id="sv-inner">
       <div class="sv-ruler" id="sv-ruler"></div>
+      <div class="sv-chart" id="sv-chart" aria-label="The curves FracView read, as a chart" hidden></div>
       <div class="sv-strip" id="sv-strip"></div>
+      <div class="sv-over" id="sv-over" aria-hidden="true"></div>
       <div class="sv-cross" id="sv-cross" hidden><span id="sv-cross-md"></span></div>
       <div class="sv-mark-md" id="sv-mark" hidden><span id="sv-mark-md"></span></div>
     </div>

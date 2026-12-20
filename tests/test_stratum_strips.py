@@ -5,6 +5,7 @@ and kept, served only to the local FracView server.
 No printout here is real: the PDFs are a few bytes, and the stitch is a
 stand-in that records what it was asked.
 """
+import gzip
 import json
 import os
 import sys
@@ -29,6 +30,22 @@ STAND_IN = textwrap.dedent('''
             {"pt_per_m": 11.81, "width_pt": 595.0, "height_pt": (bottom - top) * 11.81, "lines_pt": [1, 2]}
 ''')
 
+# the Lab's printout reader, curves only: two curves, made up
+READER = textwrap.dedent('''
+    CALLS = []
+    def read(pdf, parts=None):
+        CALLS.append((pdf, tuple(parts or ())))
+        return {"curves": [
+            {"name": "ROP", "kind": "rop", "units": "min/m", "unit": "min/m", "top": 100.0, "step": 0.1,
+             "values": [None, 1.23456, 2.0, 3.0], "scale": [[100.0, 10.0, 0.0]], "colour": "#000000",
+             "track_pt": [31.0, 187.0], "past_scale": 0, "recorded_step": 0.5, "shifted_m": 0.25,
+             "log_scale_from": [], "lines": 2, "dashed": "not passed on"},
+            {"name": "Gas", "kind": "total_gas", "units": "units", "unit": "units", "top": 100.0, "step": 0.1,
+             "values": [5.0, 6.0, None, 8.0], "scale": [[100.0, 0.0, 200.0]], "colour": "#ff0000",
+             "track_pt": [31.0, 187.0], "past_scale": 1, "recorded_step": 0.5, "shifted_m": 0.25,
+             "log_scale_from": [], "lines": 2}]}
+''')
+
 
 class StripsTest(unittest.TestCase):
     def setUp(self):
@@ -37,7 +54,9 @@ class StripsTest(unittest.TestCase):
         self.lab = os.path.join(t, "lab")
         os.makedirs(self.lab)
         open(os.path.join(self.lab, "wellsight_print.py"), "w").write(STAND_IN)
+        open(os.path.join(self.lab, "mudlog_pdf.py"), "w").write(READER)
         sys.modules.pop("wellsight_print", None)
+        sys.modules.pop("mudlog_pdf", None)
         self.drive = os.path.join(t, "drive", "LAT")
         os.makedirs(self.drive)
         for name, body in (("00001-100000000000W500-WL_0000001__WLS.pdf", b"a printout"),
@@ -56,6 +75,7 @@ class StripsTest(unittest.TestCase):
         if self.lab in sys.path:
             sys.path.remove(self.lab)
         sys.modules.pop("wellsight_print", None)
+        sys.modules.pop("mudlog_pdf", None)
         self.tmp.cleanup()
 
     def get(self, route, **q):
@@ -117,7 +137,7 @@ class StripsTest(unittest.TestCase):
         try:
             if os.access(os.path.join(self.drive, name), os.R_OK):
                 self.skipTest("this user can read a file with no permissions (root)")
-            for route in ("/api/strips/strip.json", "/api/strips/original.pdf"):
+            for route in ("/api/strips/strip.json", "/api/strips/original.pdf", "/api/strips/curves.json"):
                 code, _, body = self.get(route, file=name, top=3000, bottom=3100)
                 self.assertEqual(code, 403, route)
                 self.assertIn("Terminal", json.loads(body)["error"])
@@ -130,6 +150,40 @@ class StripsTest(unittest.TestCase):
                                                            "top": ["1"], "bottom": ["2"]})
         self.assertEqual(code, 422)
         self.assertIn("--lab", json.loads(body)["error"])
+
+    def test_the_curves_on_a_printout_are_read_once_and_placed(self):
+        name = "00001-100000000000W500-WL_0000001__WLS.pdf"
+        code, ctype, body = self.get("/api/strips/curves.json", file=name)
+        self.assertEqual((code, ctype), (200, "application/json"))
+        got = json.loads(body)
+        self.assertEqual(got["values"], "lab")              # no readings folder: the Lab's own values
+        rop = got["curves"][0]
+        self.assertEqual((rop["name"], rop["track_pt"], rop["scale"], rop["colour"]), ("ROP", [31.0, 187.0], [[100.0, 10.0, 0.0]], "#000000"))
+        self.assertEqual(rop["values"], [None, 1.235, 2.0, 3.0])
+        self.assertNotIn("dashed", rop)
+        self.get("/api/strips/curves.json", file=name)
+        import mudlog_pdf
+        self.assertEqual(mudlog_pdf.CALLS[0][1], ("curves",))
+        self.assertEqual(len(mudlog_pdf.CALLS), 1)          # the second ask came from the cache
+        self.assertEqual(self.get("/api/strips/curves.json", file="nope.pdf")[0], 404)
+
+    def test_the_curves_carry_fracviews_own_readings(self):
+        name = "00001-100000000000W500-WL_0000001__WLS.pdf"
+        reads = os.path.join(self.tmp.name, "readings")
+        os.makedirs(reads)
+        with gzip.open(os.path.join(reads, name[:-4] + ".json.gz"), "wt") as f:
+            json.dump({"curves": [{"name": "Gas", "kind": "total_gas", "unit": "units", "top": 100.0, "step": 0.1, "values": [5.5, 6.5, 7.5, 8.5]},
+                                  {"name": "Gamma", "kind": "gamma", "unit": "API", "top": 100.0, "step": 0.1, "values": [80.0, 81.0, 82.0, 83.0]}]}, f)
+        S = strips.Strips([self.links], self.lab, os.path.join(self.tmp.name, "cache2"), readings=[reads])
+        got = json.loads(S.handle("/api/strips/curves.json", {"file": [name]})[2])
+        self.assertEqual(got["values"], "fracview")
+        by = {c["name"]: c for c in got["curves"]}
+        self.assertEqual(by["Gas"]["values"], [5.5, 6.5, 7.5, 8.5])       # FracView's, placed where the Lab finds the line
+        self.assertEqual(by["Gas"]["track_pt"], [31.0, 187.0])
+        self.assertTrue(by["Gas"]["mine"])
+        self.assertEqual(by["ROP"]["values"], [None, 1.235, 2.0, 3.0])     # not in FracView's reading: the Lab's
+        self.assertNotIn("mine", by["ROP"])
+        self.assertIsNone(by["Gamma"]["track_pt"])                         # FracView's, but the Lab no longer places it
 
     def test_the_cache_keeps_the_strips_looked_at_last(self):
         os.makedirs(self.cache)

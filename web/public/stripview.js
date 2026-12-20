@@ -17,6 +17,15 @@
 // stripview-link.js): with Follow on, the section's well becomes this one's,
 // and one cursor runs between them -- the section's MD is marked here, and
 // this one's is marked in the section.
+//
+// Read curves lays the curves FracView read off the printout over the
+// printout's own lines, to check the reading against the original: each
+// curve's readings (the ones on the map) placed where the Lab finds its line
+// -- its track across the strip, its scale's ends as they lie there, the
+// stretches drawn logarithmic -- in a colour unlike the printout's, drawn
+// from corner to corner as LogViewer draws it, a reading past the scale
+// wrapped back into the track as the printout wraps it. A flips between the
+// printout alone and the printout with them; each curve can be left out.
 (() => {
 'use strict';
 const Q = new URLSearchParams(location.search);
@@ -30,9 +39,14 @@ const KEY = 'stratum.stripview';
 const ch = 'BroadcastChannel' in window ? new BroadcastChannel('fracview-strip') : null;
 
 const S = { well: null, prints: [], cur: null, info: null, page: null, pdf: null, scale: 1, curves: false,
-            follow: true, tiles: [], gen: 0, mdLeft: null, rot: 270, ok: false, wellSeq: 0 };
-try { const saved = JSON.parse(localStorage.getItem(KEY) || '{}'); S.curves = !!saved.curves; S.follow = saved.follow !== false; } catch (e) { /* private mode */ }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ curves: S.curves, follow: S.follow, zoom: $('sv-zoom').value })); } catch (e) { /* private mode */ } };
+            follow: true, tiles: [], gen: 0, mdLeft: null, rot: 270, ok: false, wellSeq: 0,
+            reads: null, over: true, off: new Set(), yOf: null, chart: true, chartH: 0 };
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+  S.curves = !!saved.curves; S.follow = saved.follow !== false; S.over = saved.over !== false; S.chart = saved.chart !== false;
+  if (Array.isArray(saved.off)) S.off = new Set(saved.off.filter(k => typeof k === 'string'));
+} catch (e) { /* private mode */ }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ curves: S.curves, follow: S.follow, zoom: $('sv-zoom').value, over: S.over, chart: S.chart, off: [...S.off] })); } catch (e) { /* private mode */ } };
 
 function msg(html) { const m = $('sv-msg'); m.innerHTML = html; m.hidden = !html; }
 const api = (route, p) => '/api/strips/' + route + '?' + new URLSearchParams(p).toString();
@@ -123,7 +137,7 @@ const mdOf = x => S.info.top + x / (ppm() * S.scale);
 // zoom: the slider runs from a third of the window's height to four and a half times it
 function fitScale() {
   const [a, b] = across();
-  return Math.max(0.15, ($('sv-body').clientHeight - RULER - 18) / (b - a));
+  return Math.max(0.15, ($('sv-body').clientHeight - RULER - 18 - chartRoom()) / (b - a));
 }
 function zoomScale() {
   const v = +$('sv-zoom').value / 100;                     // 0..1; 0.4 is the fit
@@ -132,7 +146,9 @@ function zoomScale() {
 
 function clearStrip() {
   S.gen++; S.info = null; S.page = null;
-  $('sv-strip').replaceChildren(); $('sv-ruler').replaceChildren();
+  $('sv-strip').replaceChildren(); $('sv-ruler').replaceChildren(); $('sv-over').replaceChildren();
+  $('sv-chart').replaceChildren(); $('sv-chart').hidden = true; $('sv-keys').replaceChildren();
+  S.reads = null; S.yOf = null; S.chartH = 0; reads();
   $('sv-inner').style.width = '0px'; $('sv-inner').style.height = '0px';
   $('sv-foot').textContent = '';
   for (const id of ['sv-pdf', 'sv-orig']) $(id).setAttribute('aria-disabled', 'true');
@@ -145,6 +161,7 @@ async function openPrint(p) {
   const gen = S.gen;
   $('sv-orig').href = api('original.pdf', { file: p.file });
   msg(`Stitching <b>${esc(p.file)}</b> (${fmt(p.top)}–${fmt(p.bottom)} m)… a few seconds the first time.`);
+  loadReads(p, gen);
   let info;
   try {
     const r = await fetch(api('strip.json', { file: p.file, top: p.top, bottom: p.bottom }));
@@ -174,9 +191,283 @@ async function openPrint(p) {
   const c = info.check || {};
   $('sv-foot').textContent = `${p.file} · stitched from ${info.log_pages || '?'} printout pages by the Lab (header and legend pages left out)`
     + (c.labels ? `; ${fmt(c.labels)} depth labels checked, median ${fmt(c.median_m * 100, 1)} cm from their depth, worst ${fmt(c.worst_m * 100, 1)} cm` : '')
-    + '. The original WellSight printout, not public data: shown from this computer only.';
+    + '. The original WellSight printout, not public data: shown from this computer only.'
+    + ' Chart: the curves FracView read off it, each on its own range (C flips it). Read curves: the same readings laid where the Lab finds each line on the printout, to check them against it (A flips them).';
   msg('');
   layout(S.mdLeft != null ? S.mdLeft : (Q.get('md') != null ? +Q.get('md') - 5 : null));
+}
+
+// ---------- the curves FracView read, over the printout ----------
+// a curve's line as the printout draws it: [depths], [values] (NaN: the pen
+// lifts). A line drawn in steps (c.steps) holds each reading level over its
+// interval; readings recorded on a coarser step than they are kept on (held
+// over their interval, put back where the log has them) are otherwise drawn
+// from the corner LogViewer drew each at, half the step shallower; others at their depth
+function corners(c) {
+  const v = c.values || [], n = v.length, st = +c.step || 0.1, top = +c.top || 0;
+  const rec = +c.recorded_step || 0, sh = +c.shifted_m || 0, D = [], V = [];
+  if (c.steps) {
+    for (let i = 0; i < n;) {
+      if (v[i] == null) { D.push(top + i * st); V.push(NaN); i++; continue; }
+      let j = i;
+      while (j + 1 < n && v[j + 1] === v[i]) j++;
+      // (the readings were put back half a step deeper than the line: the line is that much shallower)
+      D.push(top + i * st - st / 2 - sh, top + j * st + st / 2 - sh); V.push(v[i], v[i]);
+      i = j + 1;
+    }
+  } else if (sh > 0 && rec > st * 1.5) {
+    for (let i = 0; i < n;) {
+      if (v[i] == null) { D.push(top + i * st); V.push(NaN); i++; continue; }
+      let j = i;
+      while (j + 1 < n && v[j + 1] === v[i]) j++;
+      const a = top + i * st - st / 2, e = top + j * st + st / 2;
+      D.push(a); V.push(v[i]);
+      if (e - a > rec * 1.5) { D.push(e - rec); V.push(v[i]); }
+      i = j + 1;
+    }
+  } else for (let i = 0; i < n; i++) { D.push(top + i * st - sh); V.push(v[i] == null ? NaN : v[i]); }
+  return { D: Float64Array.from(D), V: Float64Array.from(V) };
+}
+// where a reading lies across its track, 0..1 from track_pt[0] (the scale's
+// first end as it lies on the strip), past the ends when past the scale
+function fracOf(c, sec, v) {
+  const l = sec[1], r = sec[2];
+  if (l == null || r == null || l === r || !isFinite(v)) return NaN;
+  if (sec.log) return v > 0 && l > 0 && r > 0 ? Math.log(v / l) / Math.log(r / l) : NaN;
+  return (v - l) / (r - l);
+}
+// a colour of ours for each curve: unlike its printout's, and unlike each other's
+const OURS = ['#e6007e', '#0091ea', '#ff6d00', '#00a88f', '#8e24aa', '#b08900', '#d50000', '#2e7d32'];
+function rgb(h) { const m = /^#?([0-9a-f]{6})$/i.exec(h || ''); if (!m) return null; const x = parseInt(m[1], 16); return [x >> 16, (x >> 8) & 255, x & 255]; }
+function oursFor(list) {
+  const used = [];
+  return list.map(c => {
+    const pc = rgb(c.colour), far = h => !pc || Math.hypot(...rgb(h).map((x, i) => x - pc[i])) > 150;
+    const h = OURS.find(o => !used.includes(o) && far(o)) || OURS.find(o => !used.includes(o)) || OURS[0];
+    used.push(h);
+    return h;
+  });
+}
+const keyOf = c => c.key || c.kind || (c.name || '').toLowerCase();
+const shown = c => S.over && c.track_pt && !S.off.has(keyOf(c));
+const fmtV = v => fmt(v, Math.abs(v) < 10 ? 2 : Math.abs(v) < 100 ? 1 : 0);
+const scaleWords = c => {
+  const sc = (c.scale || []).filter(s => s && s[1] != null && s[2] != null);
+  if (!sc.length) return '';
+  const one = s => `${fmtV(Math.min(s[1], s[2]))}–${fmtV(Math.max(s[1], s[2]))}`;
+  return [...new Set(sc.map(one))].join(', ') + (c.unit || c.units ? ' ' + (c.unit || c.units) : '');
+};
+
+async function loadReads(p, gen) {
+  let got = null, why = '';
+  try {
+    const r = await fetch(api('curves.json', { file: p.file, top: p.top, bottom: p.bottom }));
+    got = await r.json();
+    if (!r.ok) { why = got.error || ('HTTP ' + r.status); got = null; }
+  } catch (e) { why = String(e.message || e); }
+  if (gen !== S.gen) return;
+  if (!got) { S.reads = { list: [], why }; reads(); return; }
+  const list = (got.curves || []).filter(c => Array.isArray(c.values) && c.values.some(v => v != null));
+  const ours = oursFor(list), seen = {};
+  list.forEach((c, i) => {
+    c.ours = ours[i];
+    // a curve the printout's reading has twice (another scale, the same readings): told apart
+    const k0 = c.kind || (c.name || '').toLowerCase();
+    seen[k0] = (seen[k0] || 0) + 1;
+    c.key = seen[k0] > 1 ? k0 + '#' + seen[k0] : k0;
+    if (seen[k0] > 1) c.name = (c.name || c.kind) + ' (copy ' + seen[k0] + ')';
+    const logs = c.log_scale_from || [];
+    c.secs = (c.scale || []).filter(s => s && isFinite(s[0])).map(s => Object.assign([+s[0], s[1], s[2]], { log: logs.some(x => Math.abs(x - s[0]) < 1e-3) }));
+    Object.assign(c, corners(c), ownRange(c.values));
+  });
+  S.reads = { list, from: got.values };
+  reads();
+  if (S.info && chartH() !== S.chartH) layout(S.mdLeft); else { chart(); overlay(); }
+}
+// a curve's own range: its 1st to 99th percentile, from nought when it sits
+// near it (gamma, drill time, gas), else from its low end (mud weight)
+function ownRange(v) {
+  const a = (v || []).filter(x => x != null && isFinite(x)).sort((p, q) => p - q);
+  if (!a.length) return { lo: 0, hi: 1 };
+  const q = f => a[Math.min(a.length - 1, Math.max(0, Math.round(f * (a.length - 1))))];
+  let lo = q(0.01), hi = q(0.99);
+  if (lo >= 0 && lo < hi * 0.35) lo = 0;
+  if (!(hi > lo)) hi = lo + (Math.abs(lo) || 1);
+  return { lo, hi: lo + (hi - lo) * 1.05 };
+}
+
+// the buttons: Read curves (A), and each curve, its colour and its scale
+function reads() {
+  const box = $('sv-reads');
+  box.replaceChildren();
+  if (!S.cur) { box.hidden = true; return; }
+  box.hidden = false;
+  if (!S.reads) { box.append(Object.assign(document.createElement('span'), { className: 'sv-note', textContent: 'Reading the curves…' })); return; }
+  if (!S.reads.list.length) {
+    box.append(Object.assign(document.createElement('span'), { className: 'sv-note', textContent: 'No read curves to lay over it', title: S.reads.why || 'The reading of this printout has no curves' }));
+    return;
+  }
+  const cb = document.createElement('button');
+  cb.type = 'button'; cb.id = 'sv-chart-btn'; cb.textContent = 'Chart';
+  cb.setAttribute('aria-pressed', String(S.chart));
+  cb.title = 'The curves FracView read (the ones on the map), drawn as a chart above the printout, each on its own range (C flips)';
+  cb.onclick = () => flipChart();
+  box.append(cb);
+  const all = document.createElement('button');
+  all.type = 'button'; all.id = 'sv-over-btn'; all.textContent = 'Read curves';
+  all.setAttribute('aria-pressed', String(S.over));
+  all.title = 'Lay the curves FracView read (the ones on the map) over the printout\'s own lines, to check them against the original (A flips)';
+  all.onclick = () => flip();
+  box.append(all);
+  for (const c of S.reads.list) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'sv-one';
+    b.setAttribute('aria-pressed', String(!S.off.has(keyOf(c))));
+    b.disabled = !S.chart && (!S.over || !c.track_pt);
+    const i = document.createElement('i'); i.style.background = c.ours;
+    const sm = document.createElement('small'); sm.textContent = scaleWords(c);
+    b.append(i, document.createTextNode(c.name || c.kind || 'curve'), sm);
+    b.title = !c.track_pt ? 'FracView has this curve (it is on the chart), but the Lab no longer finds its line on the printout, so it cannot be laid over it'
+      : `${c.name}: FracView's reading in ${c.ours}, over the printout's own line${c.colour ? ' (' + c.colour + ')' : ''}; scale ${scaleWords(c)}${c.past_scale ? '; ' + c.past_scale + ' reading' + (c.past_scale > 1 ? 's' : '') + ' read past its scale' : ''}`;
+    b.onclick = () => { const k = keyOf(c); if (S.off.has(k)) S.off.delete(k); else S.off.add(k); save(); reads(); rechart(); overlay(); };
+    box.append(b);
+  }
+}
+function flip() { S.over = !S.over; save(); reads(); overlay(); }
+function flipChart() { S.chart = !S.chart; save(); reads(); rechart(); }
+// the chart's room changed: the strip moves (and Fit with it); else the chart alone redrawn
+function rechart() { if (S.info && chartH() !== S.chartH) layout(S.mdLeft); else chart(); }
+
+// ---------- the chart: each read curve in a lane of its own, above the printout ----------
+const GAP = 8;
+const chartList = () => (S.chart && S.reads && S.reads.list ? S.reads.list.filter(c => !S.off.has(keyOf(c))) : []);
+function chartH() {
+  if (!S.chart || !S.cur) return 0;
+  const base = Math.round(Math.max(110, Math.min(260, $('sv-body').clientHeight * 0.36)));
+  if (!S.reads) return base;                            // being read: its room kept, so the strip does not jump
+  const n = chartList().length;
+  return n ? Math.max(base, n * 30) : 0;
+}
+const chartRoom = () => (S.chartH ? S.chartH + GAP : 0);
+const rulerStep = () => [1, 2, 5, 10, 20, 25, 50, 100, 250, 500].find(s => s * ppm() * S.scale >= 64) || 1000;
+function lanesOf(list, H) {
+  return list.map((c, i) => { const y = Math.round(i * H / list.length); return { c, y, h: Math.round((i + 1) * H / list.length) - y }; });
+}
+function chart() {
+  const box = $('sv-chart'), keys = $('sv-keys'), H = S.chartH;
+  if (!S.info || !H) { box.hidden = true; box.replaceChildren(); keys.replaceChildren(); for (const t of S.tiles) { t.cv = null; t.ckey = null; } return; }
+  box.hidden = false;
+  const list = chartList(), lanes = lanesOf(list, H);
+  // each lane's name and range, kept at the window's left edge
+  keys.innerHTML = !S.reads ? `<span style="top:${RULER + 6}px">Reading the curves…</span>`
+    : lanes.map(l => `<span style="top:${RULER + l.y + 2}px;color:${l.c.ours}"><b>${esc(l.c.name || l.c.kind)}</b> ${fmtV(l.c.lo)}–${fmtV(l.c.hi)}${l.c.unit || l.c.units ? ' ' + esc(l.c.unit || l.c.units) : ''}</span>`).join('');
+  const dpr = Math.min(2, window.devicePixelRatio || 1), step = rulerStep();
+  const key = S.gen + ':' + S.scale.toFixed(5) + ':' + H + ':' + list.map(keyOf).join(',');
+  for (const t of S.tiles) {
+    if (!t.el || !lanes.length) { if (t.cv) { t.cv.remove(); t.cv = null; t.ckey = null; } continue; }
+    if (t.cv && t.ckey === key) continue;
+    if (t.cv) t.cv.remove();
+    const k = Math.min(dpr, 8000 / Math.max(1, t.w), 8000 / Math.max(1, H));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(t.w * k)); cv.height = Math.max(1, Math.round(H * k));
+    cv.style.width = t.w + 'px'; cv.style.height = H + 'px'; cv.style.left = t.x + 'px';
+    box.append(cv);
+    t.cv = cv; t.ckey = key;
+    const g = cv.getContext('2d');
+    g.setTransform(k, 0, 0, k, 0, 0);
+    const d0 = mdOf(t.x) - 1, d1 = mdOf(t.x + t.w) + 1;
+    lanes.forEach((l, i) => {
+      g.fillStyle = i % 2 ? '#f6f8f9' : '#ffffff'; g.fillRect(0, l.y, t.w, l.h);
+      g.strokeStyle = '#e3e9ed'; g.lineWidth = 1;
+      g.beginPath();
+      for (let d = Math.ceil(d0 / step) * step; d <= d1; d += step) { const x = Math.round(xOf(d) - t.x) + 0.5; g.moveTo(x, l.y); g.lineTo(x, l.y + l.h); }
+      g.stroke();
+      g.setLineDash([3, 4]); g.beginPath(); g.moveTo(0, l.y + l.h / 2 + 0.5); g.lineTo(t.w, l.y + l.h / 2 + 0.5); g.stroke(); g.setLineDash([]);
+      g.strokeStyle = '#c9d3da'; g.beginPath(); g.moveTo(0, l.y + l.h - 0.5); g.lineTo(t.w, l.y + l.h - 0.5); g.stroke();
+      laneOn(g, l, d0, d1, t.x);
+    });
+  }
+}
+// a curve in its lane, on its own range: filled under faintly, then its line
+function laneOn(g, l, d0, d1, x0) {
+  const { c, y, h } = l, D = c.D, V = c.V, lo = c.lo, span = (c.hi - c.lo) || 1, base = y + h - 2;
+  let a = 0, b = D.length;
+  while (a < b) { const m = (a + b) >> 1; if (D[m] < d0) a = m + 1; else b = m; }
+  const runs = [];
+  let run = null;
+  for (let i = Math.max(0, a - 1); i < D.length && D[i] <= d1; i++) {
+    const v = V[i];
+    if (isNaN(v)) { run = null; continue; }
+    if (!run) runs.push(run = []);
+    run.push(xOf(D[i]) - x0, base - Math.max(0, Math.min(1, (v - lo) / span)) * (h - 6));
+  }
+  g.save();
+  g.beginPath(); g.rect(0, y, 1e6, h); g.clip();
+  g.fillStyle = c.ours; g.globalAlpha = 0.13;
+  for (const r of runs) {
+    g.beginPath(); g.moveTo(r[0], base);
+    for (let j = 0; j < r.length; j += 2) g.lineTo(r[j], r[j + 1]);
+    g.lineTo(r[r.length - 2], base); g.closePath(); g.fill();
+  }
+  g.globalAlpha = 1; g.strokeStyle = c.ours; g.lineWidth = 1.4; g.lineJoin = 'round';
+  g.beginPath();
+  for (const r of runs) { g.moveTo(r[0], r[1]); for (let j = 2; j < r.length; j += 2) g.lineTo(r[j], r[j + 1]); }
+  g.stroke();
+  g.restore();
+}
+
+// one canvas over each tile drawn, the shown curves on it
+function overlay() {
+  if (!S.info || !S.page || !S.yOf) return;
+  const ov = $('sv-over'), dpr = Math.min(2, window.devicePixelRatio || 1), Hs = stripH();
+  const list = S.reads && S.reads.list ? S.reads.list.filter(shown) : [];
+  const key = S.gen + ':' + S.scale.toFixed(5) + ':' + S.curves + ':' + list.map(keyOf).join(',');
+  for (const t of S.tiles) {
+    if (!t.el || !list.length) { if (t.ov) { t.ov.remove(); t.ov = null; t.okey = null; } continue; }
+    if (t.ov && t.okey === key) continue;
+    if (t.ov) t.ov.remove();
+    const k = Math.min(dpr, 8000 / Math.max(1, t.w), 8000 / Math.max(1, Hs));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(t.w * k)); cv.height = Math.max(1, Math.round(Hs * k));
+    cv.style.width = t.w + 'px'; cv.style.height = Hs + 'px'; cv.style.left = t.x + 'px';
+    ov.append(cv);
+    t.ov = cv; t.okey = key;
+    const g = cv.getContext('2d');
+    g.setTransform(k, 0, 0, k, 0, 0);
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    const d0 = mdOf(t.x) - 1, d1 = mdOf(t.x + t.w) + 1;
+    for (const c of list) traceOn(g, c, d0, d1, t.x);
+  }
+}
+function traceOn(g, c, d0, d1, x0) {
+  const D = c.D, V = c.V, [ta, tb] = c.track_pt, secs = c.secs;
+  if (!secs.length) return;
+  let lo = 0, hi = D.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (D[m] < d0) lo = m + 1; else hi = m; }
+  let si = 0, pen = false, lastW = null;
+  g.strokeStyle = c.ours; g.globalAlpha = 0.9; g.lineWidth = 1.5;
+  g.beginPath();
+  for (let i = Math.max(0, lo - 1); i < D.length && D[i] <= d1; i++) {
+    const d = D[i], v = V[i];
+    while (si + 1 < secs.length && secs[si + 1][0] <= d + 1e-6) si++;
+    const f = isNaN(v) ? NaN : fracOf(c, secs[si], v);
+    if (!isFinite(f)) { pen = false; continue; }
+    // past the scale: wrapped back into the track, as the printout's main line is
+    const w = f >= 0 && f <= 1 ? 0 : Math.floor(f), ff = f - w;
+    const x = xOf(d) - x0, y = S.yOf(ta + ff * (tb - ta));
+    if (pen && w === lastW) g.lineTo(x, y); else g.moveTo(x, y);
+    pen = true; lastW = w;
+  }
+  g.stroke();
+  g.globalAlpha = 1;
+}
+// the shown curves' readings at a depth, for the cursor
+function readsAt(md) {
+  if (!S.reads || !S.reads.list || !(S.over || S.chart)) return '';
+  return S.reads.list.filter(c => !S.off.has(keyOf(c)) && (S.chart || shown(c))).map(c => {
+    const i = Math.round((md - c.top) / c.step), v = i >= 0 && i < c.values.length ? c.values[i] : null;
+    return ` · <b style="color:${c.ours}">${esc(c.name || c.kind)}</b> ${v == null ? '–' : fmtV(v)}`;
+  }).join('');
 }
 
 // a point on the strip (stitch coordinates: x across, y down the log, pt) -> the turned page at scale 1
@@ -190,18 +481,31 @@ function layout(mdLeft) {
   if (!S.info || !S.page) return;
   const body = $('sv-body');
   const keep = mdLeft != null && isFinite(mdLeft) ? mdLeft : mdOf(body.scrollLeft);
+  S.chartH = chartH();
   S.scale = zoomScale();
   $('sv-scale').textContent = fmt(ppm() * S.scale, 1) + ' px/m';
   const L = (S.info.bottom - S.info.top) * ppm() * S.scale, Hs = stripH();
   const inner = $('sv-inner');
-  inner.style.width = (L + 40) + 'px'; inner.style.height = (Hs + RULER) + 'px';
+  const top = RULER + chartRoom();
+  inner.style.width = (L + 40) + 'px'; inner.style.height = (Hs + top) + 'px';
+  const cbox = $('sv-chart');
+  cbox.style.width = L + 'px'; cbox.style.height = S.chartH + 'px'; cbox.style.top = RULER + 'px';
+  cbox.replaceChildren();
   const strip = $('sv-strip');
-  strip.style.width = L + 'px'; strip.style.height = Hs + 'px'; strip.style.top = RULER + 'px';
+  strip.style.width = L + 'px'; strip.style.height = Hs + 'px'; strip.style.top = top + 'px';
+  const ov = $('sv-over');
+  ov.style.width = L + 'px'; ov.style.height = Hs + 'px'; ov.style.top = top + 'px';
+  ov.replaceChildren();
+  {
+    // across the strip (pt) -> down the window (px), the way the page is turned
+    const [a, b] = across(), ya = corner(a, 0, S.scale).y, yb = corner(b, 0, S.scale).y, y0 = Math.min(ya, yb);
+    S.yOf = x => ya - y0 + (x - a) * (yb - ya) / (b - a);
+  }
   $('sv-ruler').style.width = L + 'px';
   ruler();
   S.tiles = [];
   strip.replaceChildren();
-  for (let x = 0; x < L; x += TILE_PX) S.tiles.push({ x, w: Math.min(TILE_PX, L - x), el: null, key: null });
+  for (let x = 0; x < L; x += TILE_PX) S.tiles.push({ x, w: Math.min(TILE_PX, L - x), el: null, key: null, cv: null, ckey: null });
   if (isFinite(keep)) body.scrollLeft = Math.max(0, xOf(Math.max(S.info.top, keep)));
   draw();
 }
@@ -228,7 +532,7 @@ function draw() {
   const [a, b] = across(), Hs = stripH(), key = S.gen + ':' + S.scale.toFixed(5) + ':' + S.curves;
   for (const t of S.tiles) {
     const near = t.x + t.w > v0 && t.x < v1;
-    if (!near) { if (t.el) { t.el.remove(); t.el = null; t.key = null; } continue; }
+    if (!near) { if (t.el) { t.el.remove(); t.el = null; t.key = null; } if (t.cv) { t.cv.remove(); t.cv = null; t.ckey = null; } continue; }
     if (t.el && t.key === key) continue;
     if (t.el) t.el.remove();
     // keep each canvas under the browser's limits at big zooms
@@ -247,6 +551,8 @@ function draw() {
     S.page.render({ canvasContext: cv.getContext('2d'), viewport: vp, transform: [1, 0, 0, 1, -minx, -miny] }).promise.catch(() => {});
   }
   S.mdLeft = mdOf(body.scrollLeft);
+  chart();
+  overlay();
   mark();
 }
 
@@ -263,9 +569,11 @@ function cross(e) {
   if (!S.info) return;
   const inner = $('sv-inner').getBoundingClientRect(), x = e.clientX - inner.left, L = (S.info.bottom - S.info.top) * ppm() * S.scale;
   if (x < 0 || x > L) { leave(); return; }
-  const c = $('sv-cross'), md = mdOf(x);
+  const c = $('sv-cross'), md = mdOf(x), body = $('sv-body');
   c.hidden = false; c.style.left = x + 'px';
-  $('sv-cross-md').textContent = fmt(md, 1) + ' m MD';
+  // its words on the side of the line with room for them
+  c.classList.toggle('sv-flip', e.clientX - body.getBoundingClientRect().left > body.clientWidth * 0.55);
+  $('sv-cross-md').innerHTML = esc(fmt(md, 1) + ' m MD') + readsAt(md);
   post(md);
 }
 function leave() { $('sv-cross').hidden = true; post(null); }
@@ -314,6 +622,8 @@ function wire() {
     if (/input|select|textarea/i.test(e.target.tagName)) return;
     if (e.key === '+' || e.key === '=') { z.value = Math.min(100, +z.value + 8); z.oninput(); }
     if (e.key === '-') { z.value = Math.max(0, +z.value - 8); z.oninput(); }
+    if ((e.key === 'a' || e.key === 'A') && !e.metaKey && !e.ctrlKey && S.reads && S.reads.list.length) flip();
+    if ((e.key === 'c' || e.key === 'C') && !e.metaKey && !e.ctrlKey && S.reads && S.reads.list.length) flipChart();
   });
   if (ch) ch.onmessage = e => {
     const d = e.data || {};

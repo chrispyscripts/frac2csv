@@ -17,12 +17,25 @@ Its folder is given with --lab; it needs PyMuPDF.
   GET /api/strips/strip.json?file=&top=&bottom=  the stitch's info (stitched on first ask)
   GET /api/strips/strip.pdf?file=&top=&bottom=   the stitched strip, one vector page
   GET /api/strips/original.pdf?file=             the printout as it was printed
+  GET /api/strips/curves.json?file=              the curves read off it, placed on the strip
+
+The curves are for checking a reading against its printout: each curve's
+readings (FracView's own, from the --readings folders, where the printout was
+read for the map; else as the Lab reads it now) with what the Lab reads of
+where it is drawn: the track across the strip (track_pt, strip pt), the scale's
+two ends as they lie on the strip ([depth from, end at track_pt[0], end at
+track_pt[1]] for each stretch the log prints a scale for), the stretches drawn
+logarithmic, the printout's own colour and the step its line was drawn on,
+and (given the log's depth range, so the strip is at hand) whether the line
+is drawn in steps -- each reading held level over its interval, as ROP often
+is -- or from corner to corner (steps, from the strip's own strokes).
 
 file is a printout's name as a well's log names it (logs.src[].file); only
 names found under the --strips folders are served. top and bottom are the
 log's depth range (logs.src[].from, .to). Stitched strips are kept in a cache
 folder (default ~/dev/fracview-strip-cache), the oldest dropped past CACHE_MB.
 """
+import gzip
 import json
 import os
 import re
@@ -47,13 +60,15 @@ def readable(path):
 
 
 class Strips:
-    def __init__(self, roots, lab, cache=None, cache_mb=CACHE_MB):
+    def __init__(self, roots, lab, cache=None, cache_mb=CACHE_MB, readings=()):
         self.roots = [os.path.abspath(os.path.expanduser(r)) for r in roots]
+        self.readings = [os.path.abspath(os.path.expanduser(r)) for r in readings or ()]
         self.lab = os.path.abspath(os.path.expanduser(lab)) if lab else None
         self.cache = os.path.abspath(os.path.expanduser(cache or "~/dev/fracview-strip-cache"))
         self.cache_mb = cache_mb
         self._index = None
         self._wp = None
+        self._mud = None
         self._lock = threading.Lock()
         self._keys = {}
         self._slots = threading.Semaphore(2)      # two stitches at a time: each holds a printout in memory
@@ -89,6 +104,13 @@ class Strips:
             import wellsight_print
             self._wp = wellsight_print
         return self._wp
+
+    def _reader(self):
+        if self._mud is None:
+            self._lab()
+            import mudlog_pdf
+            self._mud = mudlog_pdf
+        return self._mud
 
     @staticmethod
     def key(name, top, bottom):
@@ -126,6 +148,59 @@ class Strips:
             self.trim()
             return pdf, info
 
+    # ---------- the curves on a printout ----------
+    def reading(self, name):
+        """FracView's reading of the printout (read_printouts.py's file), or None"""
+        stem = os.path.splitext(name)[0]
+        for root in self.readings:
+            for f, op in ((stem + ".json.gz", gzip.open), (stem + ".json", open)):
+                p = os.path.join(root, f)
+                if os.path.exists(p):
+                    try:
+                        with op(p, "rt") as fh:
+                            return json.load(fh)
+                    except (OSError, ValueError):
+                        return None
+        return None
+
+    def curves(self, name, top=None, bottom=None):
+        """{file, curves: [...], values} for a printout, read the first time
+        (with top and bottom, the log's range, each curve says if it is drawn in steps)"""
+        src = self.original(name)
+        if not src:
+            raise FileNotFoundError("no printout named %s here" % name)
+        k = os.path.splitext(name)[0]
+        path = os.path.join(self.cache, k + ".curves.json")
+        with self._lock:
+            lock = self._keys.setdefault(k + ".curves", threading.Lock())
+        with lock:
+            if os.path.exists(path):
+                return json.load(open(path))
+            if not readable(src):
+                raise PermissionError(NO_READ)
+            mud = self._reader()
+            with self._slots:
+                got = mud.read(src, parts=("curves",))
+            if got.get("error"):
+                raise ValueError("the Lab could not read this printout's curves: %s" % got["error"])
+            out = {"file": name, "curves": once([placed(c) for c in got.get("curves") or []]), "values": "lab"}
+            if top is not None and bottom is not None:
+                try:
+                    pdf, info = self.strip(name, top, bottom)
+                    stepped(pdf, out["curves"], info.get("pt_per_m") or 0)
+                except Exception:  # noqa: BLE001 -- the steps are extra: the curves still draw, corner to corner
+                    pass
+            mine = self.reading(name)
+            if mine and mine.get("curves"):
+                out["values"] = "fracview"
+                out["curves"] = with_values(out["curves"], mine["curves"])
+            os.makedirs(self.cache, exist_ok=True)
+            tmp = path + ".part"
+            with open(tmp, "w") as f:
+                json.dump(out, f, separators=(",", ":"))
+            os.replace(tmp, path)
+            return out
+
     def trim(self):
         """the cache back under cache_mb: the strips looked at longest ago go first"""
         try:
@@ -157,6 +232,9 @@ class Strips:
                 if p and not readable(p):
                     raise PermissionError(NO_READ)
                 return (200, "application/pdf", p) if p else (404, "text/plain", b"no such printout here")
+            if path == "/api/strips/curves.json":
+                rng = (q.get("top"), q.get("bottom")) if q.get("top") is not None and q.get("bottom") is not None else (None, None)
+                return 200, "application/json", json.dumps(self.curves(q.get("file"), *rng), separators=(",", ":")).encode()
             if path in ("/api/strips/strip.json", "/api/strips/strip.pdf"):
                 pdf, info = self.strip(q.get("file"), q.get("top"), q.get("bottom"))
                 if path.endswith(".pdf"):
@@ -171,3 +249,89 @@ class Strips:
         except Exception as e:  # noqa: BLE001 -- a printout the stitch cannot place says why
             return 422, "application/json", json.dumps({"error": str(e), "kind": type(e).__name__}).encode()
         return 404, "text/plain", b"not a StripView route"
+
+
+PLACE = ("name", "kind", "unit", "units", "top", "step", "scale", "colour", "track_pt", "past_scale",
+         "log_scale_from", "recorded_step", "shifted_m", "lines")
+
+
+def _short(values):
+    return [None if v is None else round(v, 3) for v in values or []]
+
+
+def placed(c):
+    """a curve of the Lab's reading, as StripView draws it"""
+    out = {k: c.get(k) for k in PLACE}
+    out["values"] = _short(c.get("values"))
+    return out
+
+
+def once(curves):
+    """the curves, a second read of the same line (same name, track, scale and readings) left out"""
+    seen, out = set(), []
+    for c in curves:
+        k = json.dumps([c.get("name"), c.get("kind"), c.get("track_pt"), c.get("scale"), c.get("top"), c.get("step"), c.get("values")])
+        if k not in seen:
+            seen.add(k)
+            out.append(c)
+    return out
+
+
+def with_values(placed_curves, mine):
+    """the Lab's placed curves with FracView's own readings in them (matched by
+    kind, then name); a curve FracView has that the Lab no longer places comes
+    unplaced (no track), so it is listed but not drawn"""
+    left = list(mine)
+    out = []
+    for c in placed_curves:
+        m = next((x for x in left if x.get("kind") and x.get("kind") == c.get("kind")), None) \
+            or next((x for x in left if (x.get("name") or "").lower() == (c.get("name") or "").lower()), None)
+        if m is not None:
+            left.remove(m)
+            c = dict(c, top=m.get("top", c.get("top")), step=m.get("step", c.get("step")), values=_short(m.get("values")), mine=True)
+        out.append(c)
+    for m in left:
+        out.append({"name": m.get("name"), "kind": m.get("kind"), "unit": m.get("unit"), "top": m.get("top"),
+                    "step": m.get("step"), "values": _short(m.get("values")), "track_pt": None, "scale": None, "mine": True})
+    return out
+
+
+def _hex_rgb(h):
+    h = (h or "").lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)) if len(h) == 6 else None
+
+
+def stepped(pdf, curves, pt_per_m):
+    """mark each curve drawn in steps on the stitched strip (`steps` True or
+    False): the strip's straight strokes in the curve's colour inside its
+    track, over 0.08 m long down the log, are most of them level across (a
+    reading held over its interval) -- as the Lab's reader tells a step line
+    from a line drawn from corner to corner. The track's own edges, and lines
+    running far down it, are not the curve."""
+    import fitz
+    if not pt_per_m:
+        return curves
+    page = fitz.open(pdf)[0]
+    strokes = []
+    for d in page.get_drawings():
+        col = d.get("color")
+        if not col:
+            continue
+        rgb = tuple(round(x * 255) for x in col[:3])
+        for it in d["items"]:
+            if it[0] == "l":
+                a, b = it[1], it[2]
+                strokes.append((rgb, a.x, a.y, b.x, b.y))
+    for c in curves:
+        want, tr = _hex_rgb(c.get("colour")), c.get("track_pt")
+        if not want or not tr:
+            continue
+        lo, hi = min(tr), max(tr)
+        long_ = [s for s in strokes
+                 if max(abs(s[0][i] - want[i]) for i in range(3)) <= 12
+                 and lo - 1 <= min(s[1], s[3]) and max(s[1], s[3]) <= hi + 1
+                 and 0.08 * pt_per_m <= abs(s[4] - s[2]) <= 20 * pt_per_m
+                 and not (abs(s[1] - s[3]) < 0.05 and min(abs(s[1] - lo), abs(s[1] - hi)) < 1)]
+        if len(long_) >= 20:
+            c["steps"] = sum(abs(s[1] - s[3]) < 0.05 for s in long_) > 0.5 * len(long_)
+    return curves

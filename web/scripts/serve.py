@@ -15,7 +15,9 @@ set (build_sk.py) lives outside the repo, so it can only be seen this way.
 --strips FOLDER (any number) --lab LAB_FOLDER [--strip-cache FOLDER] turn on
 StripView (strips.py): a well's mud-log printouts, found under the folders and
 stitched by the Lab into one long strip, at /api/strips/. Local only: the
-printouts are not public data.
+printouts are not public data. --readings FOLDER (any number): the readings
+FracView's logs were made from (read_printouts.py --out), so the curves
+StripView lays over a printout are the ones on the map.
 """
 import http.server, os, re, socketserver, sys
 from urllib.parse import parse_qs, urlsplit
@@ -130,7 +132,7 @@ class Server(socketserver.ThreadingTCPServer):
 
 if __name__ == "__main__":
     args, port = sys.argv[1:], int(os.environ.get("PORT", 8791))
-    strip_roots, lab, cache = [], None, None
+    strip_roots, lab, cache, readings = [], None, None, []
     while args:
         a = args.pop(0)
         if a == "--mount" and args:
@@ -142,13 +144,15 @@ if __name__ == "__main__":
             lab = args.pop(0)
         elif a == "--strip-cache" and args:
             cache = args.pop(0)
+        elif a == "--readings" and args:
+            readings.append(args.pop(0))
         elif a.isdigit():
             port = int(a)
     MOUNTS.sort(key=lambda m: -len(m[0]))
     if strip_roots:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import strips
-        STRIPS = strips.Strips(strip_roots, lab, cache)
+        STRIPS = strips.Strips(strip_roots, lab, cache, readings=readings)
         print("StripView: %d printouts under %s" % (len(STRIPS.index()), ", ".join(STRIPS.roots)))
     with Server(("127.0.0.1", port), RangeHandler) as httpd:
         print("serving %s on http://127.0.0.1:%d (Range supported)" % (os.path.abspath(ROOT), port))
