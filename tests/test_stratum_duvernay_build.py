@@ -463,6 +463,21 @@ class Seconds(unittest.TestCase):
         src = json.load(open(os.path.join(out, "index.json")))["source"]
         self.assertEqual(src.count("treatment curves for 1 Duvernay wells"), 1)
 
+    def test_a_gzipped_csv_reads_the_same(self):
+        import gzip
+        import shutil
+        gz = os.path.join(self.tmp.name, "gz", "100010100101W500-0999901-test.csv.gz")
+        os.makedirs(os.path.dirname(gz))
+        with open(self.csv, "rb") as f, gzip.open(gz, "wb") as g:
+            shutil.copyfileobj(f, g)
+        a, b = D.read_seconds(self.csv), D.read_seconds(gz)
+        self.assertEqual((b["uwi"], b["units"]), (a["uwi"], a["units"]))
+        self.assertEqual([D.chart_stage(c, self.export)["series"] for c in b["charts"]],
+                         [D.chart_stage(c, self.export)["series"] for c in a["charts"]])
+        out = os.path.join(self.tmp.name, "set")
+        tiny_ab_set(out)
+        self.assertEqual(D.add_curves(out, os.path.dirname(gz), D.Counter()), {"SKAB0999901": 5})
+
 
 if __name__ == "__main__":
     unittest.main()

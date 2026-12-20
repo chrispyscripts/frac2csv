@@ -56,6 +56,7 @@ Usage:
 import argparse
 import csv
 import glob
+import gzip
 import json
 import math
 import os
@@ -583,8 +584,10 @@ def build_wells(pha, summary, cache, has_las, rep, source=SOURCE):
         if not lic and not u:
             rep["export wells with no licence or UWI (left out)"] += 1
             continue
-        got = BV.pha_trajectory(p)
-        estimated = False
+        # a path already worked out for the well (build_alberta.check_survey:
+        # its survey set aside or mended), else its survey, else an estimate
+        got = p.get("_traj") or BV.pha_trajectory(p)
+        estimated = bool(p.get("_estimated"))
         if not got:
             got = estimated_path(p)
             estimated = True
@@ -626,7 +629,7 @@ def build_wells(pha, summary, cache, has_las, rep, source=SOURCE):
                       "year": build_sk.year_of(p.get("SPUDDATE"), p.get("RRDATE")),
                       "elev_m": BV.num(p.get("KB")), "ground_m": BV.num(p.get("GRD")),
                       "surface_loc": p.get("SURFACE_UWI") or meta.get("suwi") or "", "placed_by": "the Photon export's surface coordinates (NAD83 UTM)",
-                      "path_from": "estimated from the export's surface and bottom-hole locations and its TD and TVD" if estimated
+                      "path_from": p.get("_path_from") or "estimated from the export's surface and bottom-hole locations and its TD and TVD" if estimated
                                    else "survey (Photon export)",
                       "path_estimated": estimated, "stages_filed": len(st)}}
         wells.append(w)
@@ -843,7 +846,8 @@ def read_seconds(path):
     units, dropped}. A chart is one STAGE number's rows, in file order."""
     import numpy as np
     import pandas as pd
-    with open(path, newline="", encoding="utf-8", errors="replace") as f:
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt", newline="", encoding="utf-8", errors="replace") as f:
         rd = csv.reader(f)
         head, units = next(rd), next(rd)
     head = [h.strip() for h in head]
@@ -936,7 +940,7 @@ def chart_stage(c, export):
 
 
 def add_curves(out, folder, rep=None):
-    """The treatment CSVs in FOLDER (named <16-character UWI>...csv) as stage
+    """The treatment CSVs in FOLDER (named <16-character UWI>...csv, or .csv.gz) as stage
     charts on their wells in the set OUT, matched by UWI: each well file gets
     its stages, units and file; the well's record (well file, pad file,
     pads.json) gets charts = how many. A well's charts are replaced, never
@@ -949,7 +953,7 @@ def add_curves(out, folder, rep=None):
             if w.get("prov") == "AB" and w.get("uwi"):
                 by_uwi.setdefault(re.sub(r"[^0-9A-Z]", "", w["uwi"].upper()), []).append((p, w))
     done = {}
-    for path in sorted(glob.glob(os.path.join(folder, "*.csv"))):
+    for path in sorted(glob.glob(os.path.join(folder, "*.csv")) + glob.glob(os.path.join(folder, "*.csv.gz"))):
         name = os.path.basename(path)
         hits = by_uwi.get(name[:16].upper(), [])
         if len(hits) != 1:
