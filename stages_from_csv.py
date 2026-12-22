@@ -4,7 +4,7 @@
         --cluster ../batch-lists/bc-cluster-2026-09-16.tsv
 
 For every well in the cluster, finds the Lab's `<report>-seconds.csv`
-(and the `<report>-*summary*.csv` / `-stages-table.csv` beside it, for
+(or `-seconds.csv.gz`, as lab_batch.py --gz writes it) (and the `<report>-*summary*.csv` / `-stages-table.csv` beside it, for
 depths), thins each stage's channels to well_json.POINTS values, and
 writes them into web/public/data/wells/<WA>.json as `stages`, the shape
 well.html draws. The Lab's seconds layout: a header row (UWI, STAGE,
@@ -15,6 +15,7 @@ channels on the first and last row of each stage (pen-up).
 import argparse
 import csv
 import glob
+import gzip
 import json
 import os
 import re
@@ -28,10 +29,18 @@ _DEPTH_TOP = re.compile(r"top|interval\s*top|perf\s*top|depth\s*\(?m", re.I)
 _DEPTH_BASE = re.compile(r"bottom|base", re.I)
 
 
+SECONDS = ("-seconds.csv", "-seconds.csv.gz")
+
+
+def open_csv(path):
+    """A CSV for reading, gzipped (.gz) or not."""
+    return gzip.open(path, "rt", newline="") if path.endswith(".gz") else open(path, newline="")
+
+
 def read_seconds(path):
     """-> {label: {"rows": [...], "stage": seq}} in file order."""
     stages, order = {}, []
-    with open(path, newline="") as f:
+    with open_csv(path) as f:
         rd = csv.reader(f)
         head = next(rd)
         next(rd, None)                                       # the units row
@@ -176,7 +185,7 @@ def main():
     for r in csv.DictReader(open(a.cluster), delimiter="\t"):
         wa = str(r["WA"]).zfill(5)
         base = re.sub(r"\.pdf$", "", r["FILE"], flags=re.I)
-        cands = glob.glob(os.path.join(a.folder, "**", base + "-seconds.csv"), recursive=True)
+        cands = [c for end in SECONDS for c in glob.glob(os.path.join(a.folder, "**", base + end), recursive=True)]
         if not cands:
             missing += 1
             continue

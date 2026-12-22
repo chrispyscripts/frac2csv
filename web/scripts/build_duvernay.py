@@ -575,6 +575,34 @@ def bin_logs(pha, las_root, cache, jobs, lab, rep):
     return {t[0] for t in todo}
 
 
+def _date(v):
+    """YYYY-MM-DD from an export's date (2024-06-26 or 20240626), or None"""
+    d = re.sub(r"\D", "", v or "")
+    return "%s-%s-%s" % (d[:4], d[4:6], d[6:8]) if len(d) >= 8 and d[:4] != "0000" else None
+
+
+def export_facts(p):
+    """what a Photon export holds about a well beyond its place and path: its
+    production to date (oil and water m3, gas e3m3, as the export sums them),
+    the dates it was licensed, went on production and was given its status,
+    the formation it was licensed for and who completed it. Fields the export
+    leaves blank (or 0) are left out."""
+    out = {}
+    for k, f in (("cum_oil_m3", "CUM_OIL_VOL"), ("cum_gas_e3m3", "CUM_GAS_VOL"), ("cum_water_m3", "CUM_WAT_VOL")):
+        v = BV.num(p.get(f))
+        if v:
+            out[k] = round(v, 1)
+    for k, f in (("licensed", "LICDATE"), ("on_production", "PRODDATE"), ("status_date", "STATDATE")):
+        v = _date(p.get(f))
+        if v:
+            out[k] = v
+    for k, f in (("licensed_for", "PROJFORMATION"), ("completion_company", "COMPLETIONCOMPANY")):
+        v = (p.get(f) or "").strip()
+        if v:
+            out[k] = v
+    return out
+
+
 def build_wells(pha, summary, cache, has_las, rep, source=SOURCE):
     """the wells, each with "logs_file" (its cache file) in place of its logs"""
     wells = []
@@ -631,7 +659,7 @@ def build_wells(pha, summary, cache, has_las, rep, source=SOURCE):
                       "surface_loc": p.get("SURFACE_UWI") or meta.get("suwi") or "", "placed_by": "the Photon export's surface coordinates (NAD83 UTM)",
                       "path_from": p.get("_path_from") or "estimated from the export's surface and bottom-hole locations and its TD and TVD" if estimated
                                    else "survey (Photon export)",
-                      "path_estimated": estimated, "stages_filed": len(st)}}
+                      "path_estimated": estimated, "stages_filed": len(st), **export_facts(p)}}
         wells.append(w)
         rep["wells (path estimated, no survey)" if estimated else "wells with a survey"] += 1
         if cf:

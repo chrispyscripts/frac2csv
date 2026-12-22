@@ -12,7 +12,9 @@ Reads
         KB, TD, TVD, NAD83 UTM zone and the surface and bottom-hole
         coordinates ...), DIR_XYZ (the survey), STAGES (each frac stage's top,
         base and date) and WELTOPS_MD (formation tops by MD). Its CLUSTERS
-        and FRACTURES (perforations) are added by --completions.
+        and FRACTURES (perforations) are added by --completions; its
+        production to date, dates and status to a set built before they were
+        read, by --facts.
   SET   the set the wells join (default ~/dev/fracview-sk-dv, the Saskatchewan
         and Duvernay wells), copied, never changed
 
@@ -57,6 +59,7 @@ Usage:
   python3 web/scripts/build_alberta.py --las FOLDER [--printouts DIR] [--las-cache DIR] [--out ...] [--lab LAB]
 """
 import argparse
+import csv
 import json
 import math
 import os
@@ -213,6 +216,11 @@ def merge_exports(paths, rep, want=None):
 # 19,643) had the export's bottom hole inside the LSD its UWI names and the
 # survey's end outside it: another well's survey, or a survey cut short.
 SURVEY_BH_MAX_M = 500.0
+# a survey whose columns are shifted one place (its inclination column holds
+# azimuths, its azimuth column measured depths) is read that way only when its
+# stations then end this close to the export's bottom hole. On the province
+# exports all 27 such surveys ended 1-7 m from it.
+SHIFTED_BH_MAX_M = 100.0
 
 
 def _survey_rows(p):
@@ -255,12 +263,79 @@ def _profile_path(p, md, inc, tvd):
     return traj, lat0, lon0, lats, lons
 
 
+def _to_utm(lat, lon, zone, e, n):
+    """the UTM point build_viking.utm_to_latlon puts at LAT, LON, from a guess
+    E, N (a few Newton steps on that function, so the two agree exactly)"""
+    for _ in range(4):
+        la, lo = BV.utm_to_latlon(e, n, zone)
+        la_e, lo_e = BV.utm_to_latlon(e + 1.0, n, zone)
+        la_n, lo_n = BV.utm_to_latlon(e, n + 1.0, zone)
+        a, b, c, d = la_e - la, la_n - la, lo_e - lo, lo_n - lo
+        det = a * d - b * c
+        if not det:
+            break
+        dla, dlo = lat - la, lon - lo
+        e, n = e + (d * dla - b * dlo) / det, n + (a * dlo - c * dla) / det
+    return e, n
+
+
+def _shifted_survey(p, v):
+    """a survey whose columns are shifted one place: the inclination column
+    holds azimuths (true north) and the azimuth column measured depths, the
+    TVDs where they belong (the X/Y the export worked out go nowhere). Its
+    stations as (x, y, z, inc, az) rows, x/y their UTM offsets from the
+    surface, inclinations worked out from the TVD and MD between stations;
+    None when the column reads as inclinations (they fit the TVDs), or the
+    stations so read do not end within SHIFTED_BH_MAX_M of the bottom hole"""
+    zone = int(BV.num(p.get("UTMZONE")) or 11)
+    e0, n0, eb, nb = (BV.num(p.get(k)) for k in ("UTMX", "UTMY", "BottomUTMX", "BottomUTMY"))
+    if None in (e0, n0, eb, nb):
+        return None
+    md, tvd, az = [r[4] for r in v], [r[2] for r in v], [r[3] % 360 for r in v]
+    if any(b < a for a, b in zip(md, md[1:])) or md[-1] - md[0] < 50:
+        return None
+    seg = [(md[j] - md[j - 1], tvd[j] - tvd[j - 1], j) for j in range(1, len(md)) if md[j] - md[j - 1] > 1.0]
+    if not seg:
+        return None
+    # read as inclinations, the column would have the hole drop cos(inc) a
+    # metre all the way down, and hold nothing over 120 degrees (a lateral
+    # heading east fits along its length: its upper stations do not)
+    misfit = sorted(abs(dt / dm - math.cos(math.radians((v[j - 1][3] + v[j][3]) / 2))) for dm, dt, j in seg)
+    if max(r[3] for r in v) <= 120.0 and misfit[int(len(misfit) * 0.9)] <= 0.1:
+        return None
+    lat0, lon0 = BV.utm_to_latlon(e0, n0, zone)
+    k = math.cos(math.radians(lat0))
+    ns = ew = 0.0
+    inc = [0.0] * len(md)
+    pos = [(0.0, 0.0)]
+    for j in range(1, len(md)):
+        dm = md[j] - md[j - 1]
+        if dm > 1e-6:
+            inc[j] = math.degrees(math.acos(max(-1.0, min(1.0, (tvd[j] - tvd[j - 1]) / dm))))
+            a1, a2 = math.radians(az[j - 1]), math.radians(az[j])
+            a = math.atan2(math.sin(a1) + math.sin(a2), math.cos(a1) + math.cos(a2))
+            h = dm * math.sin(math.radians(inc[j]))
+            ns, ew = ns + h * math.cos(a), ew + h * math.sin(a)
+        else:
+            inc[j] = inc[j - 1]
+        pos.append((ns, ew))
+    rows = []
+    for j, (dn, de) in enumerate(pos):
+        e, n = _to_utm(lat0 + dn / 111320, lon0 + de / (111320 * k), zone, e0 + de, n0 + dn)
+        rows.append((e - e0, n - n0, tvd[j], inc[j], az[j]))
+    if math.hypot(e0 + rows[-1][0] - eb, n0 + rows[-1][1] - nb) > SHIFTED_BH_MAX_M:
+        return None
+    return rows
+
+
 def check_survey(p, rep):
     """a survey the export holds that cannot be the well's is not drawn as it:
       * no azimuths (the export's azimuth column holds measured depths, over
         360): if its stations' positions still reach the bottom hole they are
-        kept, with azimuths worked out from them (drawn as a survey); else its
-        depths and inclinations, laid toward the bottom hole
+        kept, with azimuths worked out from them (drawn as a survey); if its
+        columns are shifted (_shifted_survey: azimuths in the inclination
+        column) and so read reach it, drawn as a survey; else its depths and
+        inclinations, laid toward the bottom hole
       * its end more than SURVEY_BH_MAX_M from the export's bottom hole: set
         aside, the path estimated from the surface and bottom hole
     Both are marked estimated, saying why (well.path_from)."""
@@ -282,6 +357,11 @@ def check_survey(p, rep):
         rep["surveys with no azimuths whose stations reach the bottom hole: azimuths from their positions"] += 1
         return
     if max(r[4] for r in v) > 360.5:
+        rows = _shifted_survey(p, v)
+        if rows:
+            p["_sec"]["DIR_XYZ"] = [(None, None) + r for r in rows]
+            rep["surveys with shifted columns (azimuths, then MD): read so, inclinations from MD and TVD"] += 1
+            return
         p["_sec"]["DIR_XYZ"] = []
         p["_estimated"] = True
         got = _profile_path(p, [r[4] for r in v], [r[3] for r in v], [r[2] for r in v])
@@ -688,6 +768,147 @@ def add_completions(out, paths, rep):
         json.dump(pad, open(pf, "w"), separators=(",", ":"))
 
 
+# what --facts takes from the exports, each from the newest export that has
+# it: production to date grows from one export to the next, and a well's
+# status changes (its fluid and status date with it)
+FACT_FIELDS = ("CUM_OIL_VOL", "CUM_GAS_VOL", "CUM_WAT_VOL", "LICDATE", "PRODDATE", "PROJFORMATION",
+               "COMPLETIONCOMPANY", "POOL")
+STATUS_FIELDS = ("STATUS", "WELLFLUID", "STATDATE")
+FACT_KEYS = ("cum_oil_m3", "cum_gas_e3m3", "cum_water_m3", "licensed", "on_production", "status_date",
+             "licensed_for", "completion_company")
+
+
+def facts_of(paths, want):
+    """{UWI key: fields} for the Alberta wells whose keys are in WANT: each of
+    FACT_FIELDS from the newest export (by file time) that has it (a 0 for a
+    volume is no volume), STATUS_FIELDS together from the newest that has a
+    status"""
+    got = defaultdict(dict)
+    for p in sorted(paths, key=lambda p: (os.path.getmtime(p), p)):
+        for _st, w in iter_pha(p):
+            if (w.get("PROVINCE") or "AB").strip().upper() != "AB":
+                continue
+            u = BV.uwi_key(w.get("WELLID"))
+            if u not in want:
+                continue
+            g = got[u]
+            for k in FACT_FIELDS:
+                v = (w.get(k) or "").strip()
+                if v and (not k.startswith("CUM_") or BV.num(v)):
+                    g[k] = v
+            if (w.get("STATUS") or "").strip():
+                g.update({k: (w.get(k) or "").strip() for k in STATUS_FIELDS})
+    return got
+
+
+def add_facts(out, paths, rep):
+    """In place: each Alberta well in OUT the exports at PATHS hold gets their
+    facts (BD.export_facts: production to date, the dates it was licensed,
+    went on production and was given its status, the formation it was
+    licensed for, who completed it) in its well file and its pad file, its
+    status and fluid as the newest export gives them, and its pool if it has
+    none. Facts no export holds any longer are taken off. Run it again: the
+    same facts are written again."""
+    px = json.load(open(os.path.join(out, "pads.json")))
+    where = defaultdict(list)
+    for pad in px["pads"]:
+        for row in pad["wells"]:
+            if row.get("prov") == "AB" and row.get("uwi"):
+                where[BV.uwi_key(row["uwi"])].append((pad["id"], row["wa"]))
+    got = facts_of(paths, set(where))
+    rep["Alberta wells the exports hold"] = len(got)
+
+    def mend(w, f):
+        new = dict(w)
+        for k in FACT_KEYS:
+            new.pop(k, None)
+        new.update(BD.export_facts(f))
+        if f.get("STATUS"):
+            new["status"], new["fluid"] = f["STATUS"], f.get("WELLFLUID") or ""
+        if f.get("POOL") and not (w.get("pool") or "").strip():
+            new["pool"] = f["POOL"]
+        return new
+
+    by_pad = defaultdict(dict)
+    for u, f in got.items():
+        for pid, wa in where[u]:
+            by_pad[pid][wa] = f
+    for pid, wells in sorted(by_pad.items()):
+        pf = os.path.join(out, "pads", pid + ".json")
+        pad = json.load(open(pf))
+        changed = False
+        for cw in pad["wells"]:
+            wa = cw["well"].get("wa")
+            if wa not in wells:
+                continue
+            new = mend(cw["well"], wells[wa])
+            if new == cw["well"]:
+                continue
+            for k in ("status", "fluid", "pool"):
+                rep["wells given a new " + k] += new.get(k) != cw["well"].get(k)
+            cw["well"], changed = new, True
+            wf_path = os.path.join(out, "wells", wa + ".json")
+            wf = json.load(open(wf_path))
+            wf["well"] = mend(wf["well"], wells[wa])
+            json.dump(wf, open(wf_path, "w"), separators=(",", ":"))
+            rep["wells whose facts changed"] += 1
+        if changed:
+            json.dump(pad, open(pf, "w"), separators=(",", ":"))
+    for k, label in (("cum_oil_m3", "oil"), ("cum_gas_e3m3", "gas"), ("cum_water_m3", "water")):
+        rep["Alberta wells with %s to date" % label] = sum(1 for f in got.values() if k in BD.export_facts(f))
+
+
+def add_aer_wells(out, path, rep):
+    """In place: each Alberta well in OUT with no pool (or no field) gets the
+    one the AER's well list at PATH (its Well Infrastructure CSV: a row per
+    well, by UWI) gives it, in its well file and its pad file. A confidential
+    pool ("***") is no pool. Nothing else is changed. Run it again: nothing
+    changes."""
+    px = json.load(open(os.path.join(out, "pads.json")))
+    where = defaultdict(list)
+    for pad in px["pads"]:
+        for row in pad["wells"]:
+            if row.get("prov") == "AB" and row.get("uwi"):
+                where[BV.uwi_key(row["uwi"])].append((pad["id"], row["wa"]))
+    aer = {}
+    with open(path, errors="replace", newline="") as f:
+        for r in csv.DictReader(f):
+            u = BV.uwi_key(r.get("WellIdentifier") or "")
+            if u not in where:
+                continue
+            g = aer.setdefault(u, {})
+            for k, col in (("pool", "PoolDepositName"), ("field", "FieldName")):
+                v = (r.get(col) or "").strip()
+                if v and not v.startswith("*"):
+                    g.setdefault(k, v)
+    rep["Alberta wells on the AER's list"] = len(aer)
+
+    def mend(w, g):
+        return dict(w, **{k: v for k, v in g.items() if not (w.get(k) or "").strip()})
+
+    by_pad = defaultdict(dict)
+    for u, g in aer.items():
+        for pid, wa in where[u]:
+            by_pad[pid][wa] = g
+    for pid, wells in sorted(by_pad.items()):
+        pf = os.path.join(out, "pads", pid + ".json")
+        pad = json.load(open(pf))
+        changed = False
+        for cw in pad["wells"]:
+            wa = cw["well"].get("wa")
+            if wa not in wells or mend(cw["well"], wells[wa]) == cw["well"]:
+                continue
+            for k in ("pool", "field"):
+                rep["wells given the AER's " + k] += not (cw["well"].get(k) or "").strip() and k in wells[wa]
+            cw["well"], changed = mend(cw["well"], wells[wa]), True
+            wf_path = os.path.join(out, "wells", wa + ".json")
+            wf = json.load(open(wf_path))
+            wf["well"] = mend(wf["well"], wells[wa])
+            json.dump(wf, open(wf_path, "w"), separators=(",", ":"))
+        if changed:
+            json.dump(pad, open(pf, "w"), separators=(",", ":"))
+
+
 def _near(a, b):
     k = math.cos(math.radians(a["lat"]))
     return math.hypot((a["lat"] - b["lat"]) * 111320, (a["lon"] - b["lon"]) * 111320 * k)
@@ -749,9 +970,10 @@ def join_pads(out, joins):
 # ---------------------------------------------------------------- strip logs
 
 def readings_index(folder):
-    """{"uwi": {key: [path]}, "lic": {key: [path]}} of the readings in FOLDER
-    (and its subfolders) that read, from their file names alone"""
-    by_uwi, by_lic = defaultdict(list), defaultdict(list)
+    """{"uwi": {key: [path]}, "lic": {key: [path]}, "leg": {(licence key, event
+    sequence): [(UWI key, path)]}} of the readings in FOLDER (and its
+    subfolders) that read, from their file names alone"""
+    by_uwi, by_lic, by_leg = defaultdict(list), defaultdict(list), defaultdict(list)
     for dirpath, _dirs, files in os.walk(folder):
         for fn in files:
             if not fn.endswith((".json", ".json.gz")):
@@ -760,9 +982,17 @@ def readings_index(folder):
             if not info:
                 continue
             path = os.path.join(dirpath, fn)
-            by_uwi[BV.uwi_key(info["uwi"])].append(path)
+            u = BV.uwi_key(info["uwi"])
+            by_uwi[u].append(path)
             by_lic[BV.lic_key(info["licence"])].append(path)
-    return {"uwi": by_uwi, "lic": by_lic}
+            by_leg[(BV.lic_key(info["licence"]), u[-2:])].append((u, path))
+    return {"uwi": by_uwi, "lic": by_lic, "leg": by_leg}
+
+
+def _reach(r):
+    """the deepest depth a reading's curves (else its page) reach, in m"""
+    ends = [c["top"] + c["step"] * (len(c["values"]) - 1) for c in r.get("curves") or [] if c.get("values")]
+    return max(ends) if ends else ((r.get("depth") or {}).get("bottom") or 0.0)
 
 
 def _licence_of(wa):
@@ -908,7 +1138,15 @@ def add_printouts(out, folder, rep, bin_m=None, redo=False):
     px = json.load(open(os.path.join(out, "pads.json")))
     bin_m = bin_m or ix.get("bin_m") or build_sk.BIN
     found = readings_index(folder)
-    lic_wells = Counter(_licence_of(w["wa"]) for p in px["pads"] for w in p["wells"] if w.get("prov") == "AB")
+    ab = [w for p in px["pads"] for w in p["wells"] if w.get("prov") == "AB"]
+    lic_wells = Counter(_licence_of(w["wa"]) for w in ab)
+    # a leg of a licence that holds several wells, whose printouts were filed
+    # under the UWI it had before its bottom hole was surveyed (the same
+    # licence and event sequence, another location): matched when no other
+    # well of the licence has that event sequence, the printouts' UWI is on
+    # no well of the set, and they reach no deeper than its TD
+    map_uwis = {BV.uwi_key(w.get("uwi")) for w in ab if w.get("uwi")}
+    leg_wells = Counter((_licence_of(w["wa"]), BV.uwi_key(w.get("uwi"))[-2:]) for w in ab if w.get("uwi"))
     rocks = [r for r, _ in ix.get("rocks") or []]
     rix = {r: i for i, r in enumerate(rocks)}
     irow = {p["id"]: p for p in ix["pads"]}
@@ -928,9 +1166,20 @@ def add_printouts(out, folder, rep, bin_m=None, redo=False):
                 paths = found["lic"].get(lic)
                 if paths:
                     rep["wells matched by licence (no printout under their UWI)"] += 1
+            by_leg = False
+            if not paths and w.get("uwi"):
+                leg = (lic, BV.uwi_key(w["uwi"])[-2:])
+                cand = [(u, p) for u, p in found["leg"].get(leg, ()) if u not in map_uwis]
+                if leg_wells[leg] == 1 and len({u for u, _ in cand}) == 1:
+                    paths, by_leg = [p for _, p in cand], True
             if not paths:
                 continue
             rs = [r for r in (RP.load_reading(p) for p in sorted(set(paths))) if r.get("ok")]
+            if by_leg:
+                n = len(rs)
+                rs = [r for r in rs if not w.get("td") or _reach(r) <= w["td"] * 1.05 + 20]
+                rep["leg printouts reaching past their well's TD (not used)"] += n - len(rs)
+                rep["wells matched by licence and event sequence (printouts under an earlier UWI)"] += bool(rs)
             got = RP.logs_of(rs, bin_m) if rs else None
             if not got:
                 rep["wells whose printouts hold no curve, rock or show"] += 1
@@ -985,6 +1234,10 @@ def main(argv=None):
                     "reports and tables in this folder (by licence or UWI)")
     ap.add_argument("--completions", action="store_true",
                     help="in place: give OUT's Alberta wells the perforation clusters and intervals the exports hold")
+    ap.add_argument("--aer-wells", help="in place: give OUT's Alberta wells with no pool (or field) the one "
+                    "this AER Well Infrastructure CSV gives them")
+    ap.add_argument("--facts", action="store_true",
+                    help="in place: give OUT's Alberta wells the exports' production to date, dates and status")
     ap.add_argument("--mend", action="store_true",
                     help="in place: draw OUT's estimated Alberta wells from the surveys the exports hold for them")
     a = ap.parse_args(argv)
@@ -1009,6 +1262,20 @@ def main(argv=None):
             ap.error("--completions needs --pha")
         rep = Counter()
         add_completions(a.out, pha_files(a.pha), rep)
+        for k, v in sorted(rep.items()):
+            print("  %6d  %s" % (v, k), file=sys.stderr)
+        return
+    if a.aer_wells:
+        rep = Counter()
+        add_aer_wells(a.out, os.path.expanduser(a.aer_wells), rep)
+        for k, v in sorted(rep.items()):
+            print("  %6d  %s" % (v, k), file=sys.stderr)
+        return
+    if a.facts:
+        if not a.pha:
+            ap.error("--facts needs --pha")
+        rep = Counter()
+        add_facts(a.out, pha_files(a.pha), rep)
         for k, v in sorted(rep.items()):
             print("  %6d  %s" % (v, k), file=sys.stderr)
         return

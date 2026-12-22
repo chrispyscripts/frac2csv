@@ -20,9 +20,13 @@ E0, N0 = 400000.0, 5500000.0            # an invented surface, NAD83 UTM 11
 LAT0, LON0 = BV.utm_to_latlon(E0, N0, 11)
 
 
+FACTS = ("STATUS", "WELLFLUID", "POOL", "CUM_OIL_VOL", "CUM_GAS_VOL", "CUM_WAT_VOL", "LICDATE", "PRODDATE", "STATDATE",
+         "PROJFORMATION", "COMPLETIONCOMPANY")
+
+
 def pha_text(wells):
     fields = ("WELLID", "WELLNAME", "COMPANY", "LICENSE", "TRAJECTORY", "TD", "TVD", "UTMZONE", "UTMX", "UTMY",
-              "BottomUTMX", "BottomUTMY", "PROVINCE", "SPUDDATE", "SURFACE_UWI")
+              "BottomUTMX", "BottomUTMY", "PROVINCE", "SPUDDATE", "SURFACE_UWI") + FACTS
     out = ["# Photon Systems ASCII Format", "", "struct WELL {"] + ["    " + f for f in fields] + ["}", ""]
     for name, fs in (("DIR_XYZ", ("TYPE", "UNITS", "X", "Y", "Z", "INCL", "AZIM")),
                      ("STAGES", ("NUMBER", "LABEL", "TOP", "BOT", "TYPE", "DATE")),
@@ -32,7 +36,8 @@ def pha_text(wells):
     for w in wells:
         e, n = E0 + w.get("de", 0.0), N0 + w.get("dn", 0.0)
         out.append('WELL "%s"  "%s"  "Test Energy Ltd."  "%s"  "Horizontal"  3800  2800  11  %s  %s  %s  %s  "AB"  '
-                   '"2021-02-01"  "%s"' % (w["uwi"], w["name"], w["lic"], e, n, e, n + 1000, w["suwi"]))
+                   '"2021-02-01"  "%s"' % (w["uwi"], w["name"], w["lic"], e, n, e, n + 1000, w["suwi"])
+                   + "".join('  "%s"' % (w.get("facts") or {}).get(f, "") for f in FACTS))
         if w.get("survey"):
             out.append("DIR_XYZ 3")
             out += ["0  m  0.00  0.00  0.00  0.00  0.00", "0  m  0.00  0.00  2500.00  0.00  0.00",
@@ -246,6 +251,60 @@ class SurveyChecked(unittest.TestCase):
         self.assertAlmostEqual(traj[-1][0], 4800.0, delta=10.0)       # MD from its stations (+5.5 m: the 90° turn in one 50 m step)
 
 
+def shifted(heading=60.0, reach=2000.0, tvd=2800.0, n=40):
+    """the columns shifted one place: X/Y that go nowhere, TVD, then the
+    azimuth (true north) where the inclination belongs and MD where the
+    azimuth does; down to TVD (its azimuths whatever the tool read), then a
+    lateral on HEADING. With the bottom hole that lateral reaches."""
+    rows = [(0.0, 0.0, tvd * i / 10, (37.0 * i) % 360 if i < 10 else heading, tvd * i / 10) for i in range(11)]
+    rows += [(-5.0, 3.0, tvd, heading, tvd + reach * i / n) for i in range(1, n + 1)]
+    lat0, lon0 = BV.utm_to_latlon(E0, N0, 11)
+    k = math.cos(math.radians(lat0))
+    dn, de = reach * math.cos(math.radians(heading)), reach * math.sin(math.radians(heading))
+    be, bn = A._to_utm(lat0 + dn / 111320, lon0 + de / (111320 * k), 11, E0 + de, N0 + dn)
+    return rows, be, bn
+
+
+class ShiftedColumns(unittest.TestCase):
+    def test_azimuths_in_the_inclination_column_are_read_as_its_survey(self):
+        rows, be, bn = shifted()
+        p, rep = well(rows, be=be, bn=bn), A.Counter()
+        A.check_survey(p, rep)
+        self.assertFalse(p.get("_estimated"))
+        self.assertEqual(len(p["_sec"]["DIR_XYZ"]), 51)
+        self.assertEqual(sum(rep.values()), 1)
+        traj, lat0, lon0, lats, lons = BV.pha_trajectory(p)
+        la, lo = BV.utm_to_latlon(be, bn, 11)
+        self.assertLess(math.hypot((lats[-1] - la) * 111320, (lons[-1] - lo) * 111320 * 0.65), 1.0)   # on the bottom hole
+        self.assertAlmostEqual(traj[-1][1], 2800.0)                                                   # its TVD
+        self.assertAlmostEqual(traj[-1][4], 90.0, delta=0.01)                                         # level in the lateral
+        self.assertAlmostEqual(traj[-1][5], 60.0, delta=0.01)                                         # on its heading
+        self.assertAlmostEqual(traj[5][4], 0.0, delta=0.01)                                           # straight down above
+
+    def test_a_lateral_heading_east_is_read_so_too(self):
+        # its lateral's azimuths (90) would fit as inclinations; the stations above it do not
+        rows, be, bn = shifted(heading=90.0)
+        p, rep = well(rows, be=be, bn=bn), A.Counter()
+        A.check_survey(p, rep)
+        self.assertFalse(p.get("_estimated"))
+        self.assertAlmostEqual(BV.pha_trajectory(p)[0][-1][5], 90.0, delta=0.01)
+
+    def test_shifted_columns_that_miss_the_bottom_hole_are_not_its_survey(self):
+        rows, be, bn = shifted()
+        p, rep = well(rows, be=E0 - 1500.0, bn=N0 + 800.0), A.Counter()     # another well's bottom hole
+        A.check_survey(p, rep)
+        self.assertTrue(p["_estimated"])
+        self.assertIn("no azimuths", p["_path_from"])
+
+    def test_a_second_check_changes_nothing(self):
+        rows, be, bn = shifted()
+        p, rep = well(rows, be=be, bn=bn), A.Counter()
+        A.check_survey(p, rep)
+        once = [tuple(r) for r in p["_sec"]["DIR_XYZ"]]
+        A.check_survey(p, rep)
+        self.assertEqual([tuple(r) for r in p["_sec"]["DIR_XYZ"]], once)
+
+
 class SurveysMended(unittest.TestCase):
     """a well the set drew from an estimate, which a later export has a survey for"""
     def setUp(self):
@@ -306,6 +365,117 @@ class SurveysMended(unittest.TestCase):
         A.mend_surveys(self.set, A.pha_files([self.exports]), rep)
         self.assertEqual(rep["Alberta wells drawn from an estimate"], 1)
         self.assertEqual(rep["wells now drawn from their survey"], 0)
+        self.assertEqual(open(self.pf).read(), before)
+
+
+class FactsAdded(unittest.TestCase):
+    """--facts: the exports' production to date, dates and status onto the set's wells"""
+    LEG = {"uwi": "102010100101W500", "name": "TEST LEG", "lic": "0999901", "suwi": "16-36-001-01W5", "de": 20.0,
+           "survey": True}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.set, self.out, self.exports = (os.path.join(t, x) for x in ("set", "out", "exports"))
+        tiny_set(self.set)
+        first = os.path.join(t, "first.pha")
+        open(first, "w").write(pha_text([dict(self.LEG, facts={"STATUS": "Drilled And Cased", "WELLFLUID": "Not Applicable"})]))
+        A.main(["--pha", first, "--set", self.set, "--out", self.out])
+        os.makedirs(self.exports)
+        older, newer = (os.path.join(self.exports, x) for x in ("older.pha", "newer.pha"))
+        open(older, "w").write(pha_text([dict(self.LEG, facts={
+            "STATUS": "Drilled And Cased", "WELLFLUID": "Not Applicable", "STATDATE": "2021-03-01", "POOL": "Test A",
+            "CUM_OIL_VOL": "100.0", "CUM_GAS_VOL": "40.0", "CUM_WAT_VOL": "900.0", "LICDATE": "20210115",
+            "PROJFORMATION": "Testzone", "COMPLETIONCOMPANY": "Test Frac"})]))
+        open(newer, "w").write(pha_text([dict(self.LEG, facts={
+            "STATUS": "Pumping", "WELLFLUID": "Crude Oil", "STATDATE": "2021-06-10", "PRODDATE": "2021-06-10",
+            "CUM_OIL_VOL": "5200.5", "CUM_GAS_VOL": "0", "CUM_WAT_VOL": "1800.0", "LICDATE": "2021-01-15"})]))
+        os.utime(older, (1e9, 1e9))
+        os.utime(newer, (2e9, 2e9))
+        self.rep = A.Counter()
+        A.main(["--out", self.out, "--facts", "--pha", self.exports])
+        self.pf = os.path.join(self.out, "pads", "sk-ab0999901.json")
+        self.wf = os.path.join(self.out, "wells", "SKAB0999901-2.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_the_newest_export_gives_production_to_date_and_status(self):
+        w = json.load(open(self.wf))["well"]
+        self.assertEqual((w["cum_oil_m3"], w["cum_water_m3"]), (5200.5, 1800.0))
+        self.assertEqual(w["cum_gas_e3m3"], 40.0)                         # the newer export's 0 is no volume
+        self.assertEqual((w["status"], w["fluid"], w["status_date"]), ("Pumping", "Crude Oil", "2021-06-10"))
+        self.assertEqual((w["licensed"], w["on_production"]), ("2021-01-15", "2021-06-10"))   # dates as YYYY-MM-DD
+        self.assertEqual((w["licensed_for"], w["completion_company"], w["pool"]), ("Testzone", "Test Frac", "Test A"))
+
+    def test_the_pad_file_holds_the_same_well(self):
+        leg = next(w for w in json.load(open(self.pf))["wells"] if w["well"]["wa"] == "SKAB0999901-2")
+        self.assertEqual(leg["well"], json.load(open(self.wf))["well"])
+
+    def test_the_rest_of_the_well_file_is_kept(self):
+        wf = json.load(open(self.wf))
+        self.assertEqual(wf["pad"]["id"], "sk-ab0999901")
+        self.assertEqual((wf["well"]["licence"], wf["well"]["td_m"]), ("0999901", 3800.0))
+
+    def test_a_second_run_changes_nothing(self):
+        pad, wf = open(self.pf).read(), open(self.wf).read()
+        rep = A.Counter()
+        A.add_facts(self.out, A.pha_files([self.exports]), rep)
+        self.assertEqual(rep["wells whose facts changed"], 0)
+        self.assertEqual((open(self.pf).read(), open(self.wf).read()), (pad, wf))
+
+
+class AerWellsAdded(unittest.TestCase):
+    """--aer-wells: the AER well list's pool and field for wells the exports gave none"""
+    LEG = {"uwi": "102010100101W500", "name": "TEST LEG", "lic": "0999901", "suwi": "16-36-001-01W5", "de": 20.0,
+           "survey": True}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.set, self.out = os.path.join(t, "set"), os.path.join(t, "out")
+        tiny_set(self.set)
+        first = os.path.join(t, "first.pha")
+        open(first, "w").write(pha_text([self.LEG]))
+        A.main(["--pha", first, "--set", self.set, "--out", self.out])
+        self.csv = os.path.join(t, "wells.csv")
+        self.write([("102010100101W500", "TEST B", "TESTFIELD"), ("100010100101W500", "***", "DUVFIELD"),
+                    ("100020200202W500", "ELSEWHERE", "ELSEFIELD")])        # a well not on the map
+        self.rep = A.Counter()
+        A.main(["--out", self.out, "--aer-wells", self.csv])
+        self.pf = os.path.join(self.out, "pads", "sk-ab0999901.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, rows):
+        with open(self.csv, "w", newline="") as f:
+            f.write("WellID,WellIdentifier,FieldName,PoolDepositName,LicenseeName\n")
+            for u, pool, field in rows:
+                f.write("ABWI%s,%s,%s,%s,Test Energy Ltd.\n" % (u, u, field, pool))
+
+    def well(self, wa):
+        return json.load(open(os.path.join(self.out, "wells", wa + ".json")))["well"]
+
+    def test_a_well_with_no_pool_gets_the_aers(self):
+        w = self.well("SKAB0999901-2")
+        self.assertEqual((w["pool"], w["field"]), ("TEST B", "TESTFIELD"))
+        leg = next(c for c in json.load(open(self.pf))["wells"] if c["well"]["wa"] == "SKAB0999901-2")
+        self.assertEqual(leg["well"], w)
+
+    def test_a_confidential_pool_is_no_pool(self):
+        w = self.well("SKAB0999901")
+        self.assertFalse(w.get("pool"))
+        self.assertEqual(w["field"], "DUVFIELD")
+
+    def test_a_pool_the_well_has_is_kept(self):
+        self.write([("102010100101W500", "TEST C", "OTHERFIELD")])
+        A.add_aer_wells(self.out, self.csv, A.Counter())
+        self.assertEqual((self.well("SKAB0999901-2")["pool"], self.well("SKAB0999901-2")["field"]), ("TEST B", "TESTFIELD"))
+
+    def test_a_second_run_changes_nothing(self):
+        before = open(self.pf).read()
+        A.add_aer_wells(self.out, self.csv, A.Counter())
         self.assertEqual(open(self.pf).read(), before)
 
 
@@ -506,6 +676,59 @@ def reading(uwi, lic, seq, curves=(), rocks=(), shows=()):
                   "curves": [{"name": n, "kind": k, "unit": u, "top": 3000.0, "step": 1.0, "values": v} for n, k, u, v in curves],
                   "rocks": [{"top": a, "base": b, "rock": r, "name": r.title()} for a, b, r in rocks],
                   "shows": [{"depth": d, "term": t} for d, t in shows], "notes": ["TEST NOTE"]}
+
+
+@unittest.skipUnless(HAS_LAB, "needs the Lab's log_vocab")
+class LegPrintouts(unittest.TestCase):
+    """a licence's legs whose printouts were filed under the UWI each had before
+    its bottom hole was surveyed: matched by licence and event sequence"""
+    def setUp(self):
+        import gzip
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.pha, self.set, self.out, self.prt = (os.path.join(t, x) for x in ("ab.pha", "set", "out", "printouts"))
+        tiny_set(self.set)
+        legs = [{"uwi": "1020101001%sW5%s" % (lsd, seq), "name": "TEST LEG " + seq, "lic": "0999901",
+                 "suwi": "16-36-001-01W5", "de": 20.0 * i, "survey": True}
+                for i, (lsd, seq) in enumerate((("01", "00"), ("01", "02"), ("01", "03"), ("01", "04")), 1)]
+        legs.append(dict(legs[3], uwi="103010100101W504", name="TEST LEG 04 TOO", de=100.0))   # a second /04
+        open(self.pha, "w").write(pha_text(legs))
+        A.main(["--pha", self.pha, "--set", self.set, "--out", self.out])
+        os.makedirs(self.prt)
+        gamma = [50.0 + i for i in range(11)]
+        deep = reading("100090100101W503", "0999901", 3, [("Gamma", "gamma", "API", gamma)])
+        for c in deep[1]["curves"]:
+            c["top"] = 5000.0                                  # past its TD (3800 m): not this leg's alone
+        for name, rec in (reading("100090100101W502", "0999901", 2, [("Gamma", "gamma", "API", gamma)]), deep,
+                          reading("100090100101W504", "0999901", 4, [("Gamma", "gamma", "API", gamma)])):
+            with gzip.open(os.path.join(self.prt, name[:-4] + ".json.gz"), "wt") as f:
+                json.dump(rec, f)
+        self.rep = A.Counter()
+        A.build_sk.use_lab(LAB)
+        A.add_printouts(self.out, self.prt, self.rep)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def logs(self, uwi):
+        for fn in os.listdir(os.path.join(self.out, "pads")):
+            for w in json.load(open(os.path.join(self.out, "pads", fn)))["wells"]:
+                if w["well"].get("uwi") == uwi:
+                    return w.get("logs")
+        raise KeyError(uwi)
+
+    def test_the_leg_gets_the_printout_filed_under_its_earlier_uwi(self):
+        L = self.logs("102/01-01-001-01W5/02")
+        self.assertEqual((L["md0"], L["types"]["gamma"][0]), (3000.0, 50.5))
+        self.assertEqual(self.rep["wells matched by licence and event sequence (printouts under an earlier UWI)"], 1)
+
+    def test_a_printout_past_the_legs_td_is_not_used(self):
+        self.assertIsNone(self.logs("102/01-01-001-01W5/03"))
+        self.assertEqual(self.rep["leg printouts reaching past their well's TD (not used)"], 1)
+
+    def test_two_legs_with_that_event_sequence_get_neither(self):
+        self.assertIsNone(self.logs("102/01-01-001-01W5/04"))
+        self.assertIsNone(self.logs("103/01-01-001-01W5/04"))
 
 
 @unittest.skipUnless(HAS_LAB, "needs the Lab's log_vocab")
